@@ -90,6 +90,31 @@ interface UnifiedPayment {
   createdAt: string;
 }
 
+/**
+ * Server-computed, PAID-ONLY totals for resume orders (GET /api/resume/stats).
+ * Never derived from the rows currently on screen, so an active filter or a
+ * paginated response can't distort Revenue / Paid Orders.
+ */
+interface ResumeStats {
+  paidOrders: number;
+  revenue: number;
+  totalSubmissions: number;
+  breakdown: {
+    created: number;
+    pending: number;
+    paid: number;
+    failed: number;
+    cancelled: number;
+  };
+}
+
+const EMPTY_RESUME_STATS: ResumeStats = {
+  paidOrders: 0,
+  revenue: 0,
+  totalSubmissions: 0,
+  breakdown: { created: 0, pending: 0, paid: 0, failed: 0, cancelled: 0 },
+};
+
 type TabKey =
   | 'dashboard' | 'jobs' | 'pendingJobs' | 'candidates'
   | 'employers' | 'payments' | 'applications' | 'resumeOrders';
@@ -359,17 +384,149 @@ function JobApprovalCard({
   );
 }
 
+/** Renders one section of the structured submission. */
+function SubmissionSection({ title, children }: { title: string; children: React.ReactNode }) {
+  return (
+    <div className="mb-4 last:mb-0">
+      <p className="text-[11px] font-bold uppercase tracking-wide text-indigo-600 mb-1.5">{title}</p>
+      <div className="text-xs text-slate-700 space-y-1.5">{children}</div>
+    </div>
+  );
+}
+
+/** Full, read-only view of everything the candidate submitted. */
+function FullSubmission({ data }: { data: any }) {
+  if (!data || typeof data !== 'object' || Object.keys(data).length === 0) {
+    return <p className="text-xs text-slate-400">No structured details were submitted with this order.</p>;
+  }
+
+  const p = data.personal || {};
+  const personalRows = [
+    ['Name', p.name], ['Phone', p.mobile], ['Email', p.email],
+    ['Pincode', p.pincode], ['Job wanted', p.targetRole],
+    ['LinkedIn', p.linkedin], ['Other link', p.otherLink],
+  ].filter(([, v]) => v);
+
+  const listSections: [string, string, (x: any) => React.ReactNode][] = [
+    ['projects', 'Projects', (x) => <><b>{x.title}</b>{x.description && <> — {x.description}</>}{x.link && <> · <a href={x.link} target="_blank" rel="noopener noreferrer" className="text-indigo-600 hover:underline">link</a></>}</>],
+    ['certifications', 'Certifications', (x) => <><b>{x.name}</b>{x.issuedBy && <> — {x.issuedBy}</>}</>],
+    ['articles', 'Published articles', (x) => <><b>{x.title}</b>{x.publication && <> — {x.publication}</>}</>],
+    ['awards', 'Awards', (x) => <><b>{x.name}</b>{x.givenBy && <> — {x.givenBy}</>}{x.year && <> ({x.year})</>}</>],
+    ['volunteering', 'Volunteering', (x) => <><b>{x.role}</b>{x.organisation && <> — {x.organisation}</>}{x.description && <> · {x.description}</>}</>],
+  ];
+
+  return (
+    <div className="bg-slate-50 border border-slate-200 rounded-lg p-4 mt-3">
+      {personalRows.length > 0 && (
+        <SubmissionSection title="Personal details">
+          <div className="grid sm:grid-cols-2 gap-x-6 gap-y-1">
+            {personalRows.map(([label, value]) => (
+              <div key={label as string} className="flex gap-2">
+                <span className="text-slate-400 flex-shrink-0">{label}:</span>
+                <span className="font-medium break-all">{value as string}</span>
+              </div>
+            ))}
+          </div>
+        </SubmissionSection>
+      )}
+
+      {Array.isArray(data.experience) && data.experience.length > 0 && (
+        <SubmissionSection title="Experience">
+          {data.experience.map((job: any, i: number) => {
+            const start = [job.startMonth, job.startYear].filter(Boolean).join(' ');
+            const end = job.present ? 'Present' : [job.endMonth, job.endYear].filter(Boolean).join(' ');
+            const period = [start, end].filter(Boolean).join(' – ');
+            return (
+              <div key={i} className="border-l-2 border-indigo-300 pl-3 py-0.5">
+                <p className="font-semibold">{job.role || 'Role not specified'}{job.company && ` — ${job.company}`}</p>
+                {period && <p className="text-slate-400">{period}</p>}
+                {job.description
+                  ? <p className="whitespace-pre-wrap mt-0.5">{job.description}</p>
+                  : <p className="text-amber-600 mt-0.5">No description — write the usual duties for this role.</p>}
+              </div>
+            );
+          })}
+        </SubmissionSection>
+      )}
+
+      {Array.isArray(data.education) && data.education.length > 0 && (
+        <SubmissionSection title="Education">
+          {data.education.map((e: any, i: number) => (
+            <div key={i} className="border-l-2 border-emerald-300 pl-3 py-0.5">
+              <p className="font-semibold">{e.qualification}{e.institution && ` — ${e.institution}`}</p>
+              <p className="text-slate-400">{e.year}{e.marks && ` · ${e.marks}`}</p>
+            </div>
+          ))}
+        </SubmissionSection>
+      )}
+
+      {Array.isArray(data.skills) && data.skills.length > 0 && (
+        <SubmissionSection title="Skills">
+          <div className="flex flex-wrap gap-1.5">
+            {data.skills.map((s: string, i: number) => (
+              <span key={i} className="px-2 py-0.5 bg-white border border-slate-200 rounded-md">{s}</span>
+            ))}
+          </div>
+        </SubmissionSection>
+      )}
+
+      {listSections.map(([key, title, render]) =>
+        Array.isArray(data[key]) && data[key].length > 0 ? (
+          <SubmissionSection key={key} title={title}>
+            <ul className="list-disc pl-4 space-y-1">
+              {data[key].map((x: any, i: number) => <li key={i}>{render(x)}</li>)}
+            </ul>
+          </SubmissionSection>
+        ) : null
+      )}
+
+      {(['languages', 'hobbies'] as const).map((key) =>
+        Array.isArray(data[key]) && data[key].length > 0 ? (
+          <SubmissionSection key={key} title={key === 'languages' ? 'Languages' : 'Hobbies'}>
+            <p>{data[key].join(', ')}</p>
+          </SubmissionSection>
+        ) : null
+      )}
+    </div>
+  );
+}
+
 function ResumeOrderCard({
   order,
   onUpdateStatus,
   onViewResume,
+  onCancelPayment,
 }: {
   order: any;
   onUpdateStatus: (id: string, status: string, notes?: string) => void;
   onViewResume: (orderId: string) => void;
+  onCancelPayment: (orderId: string) => void;
 }) {
   const [notes, setNotes] = useState(order.adminNotes || '');
   const [showNotes, setShowNotes] = useState(false);
+  const [showDetails, setShowDetails] = useState(false);
+  const [details, setDetails] = useState<any>(null);
+  const [loadingDetails, setLoadingDetails] = useState(false);
+
+  const isPaid = order.paymentStatus === 'paid';
+
+  const toggleDetails = async () => {
+    if (showDetails) { setShowDetails(false); return; }
+    setShowDetails(true);
+    if (details) return;
+    try {
+      setLoadingDetails(true);
+      const res = await authFetch(`/api/resume/orders/${order._id}/resume-data`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || 'Failed to load');
+      // Fall back to whatever the list response already carried.
+      setDetails(data.resumeData ?? order.resumeData ?? {});
+    } catch {
+      setDetails(order.resumeData ?? {});
+    } finally {
+      setLoadingDetails(false);
+    }
+  };
 
   const STATUS_TONE: Record<string, 'blue' | 'yellow' | 'purple' | 'green' | 'red'> = {
     new: 'blue',
@@ -395,7 +552,13 @@ function ResumeOrderCard({
               {order.status?.replace('_', ' ').replace(/\b\w/g, (c: string) => c.toUpperCase())}
             </Badge>
             <Badge tone="indigo">{PACKAGE_LABELS[order.package] || order.package}</Badge>
-            {order.paymentStatus === 'paid' && <Badge tone="green">Paid</Badge>}
+            {/* Payment state is authoritative — set only by verified Razorpay confirmation. */}
+            <Badge tone={isPaid ? 'green' : order.paymentStatus === 'failed' ? 'red' : order.paymentStatus === 'cancelled' ? 'slate' : 'yellow'}>
+              {isPaid ? `Paid ₹${order.amount ?? 99}`
+                : order.paymentStatus === 'failed' ? 'Payment failed'
+                : order.paymentStatus === 'cancelled' ? 'Cancelled'
+                : 'Not paid'}
+            </Badge>
           </div>
 
           <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-slate-500 mb-2">
@@ -406,6 +569,15 @@ function ResumeOrderCard({
             <span className="flex items-center gap-1"><Calendar className="h-3 w-3" />{fmtDate(order.createdAt)}</span>
             <span>#{order._id.slice(-6).toUpperCase()}</span>
           </div>
+
+          {/* Payment detail — only shown once money has actually been verified */}
+          {isPaid && (
+            <div className="flex flex-wrap gap-x-4 gap-y-1 text-xs text-emerald-700 bg-emerald-50 border border-emerald-200 rounded-lg px-3 py-1.5 mb-2">
+              <span className="font-semibold">₹{order.amount} received</span>
+              {order.paidAt && <span>Paid {fmtDate(order.paidAt)}</span>}
+              {order.razorpayPaymentId && <span className="font-mono">{order.razorpayPaymentId}</span>}
+            </div>
+          )}
 
           {order.message && (
             <p className="text-xs text-slate-500 bg-slate-50 rounded-lg px-3 py-2 mb-2 italic">
@@ -436,6 +608,21 @@ function ResumeOrderCard({
     No resume uploaded
   </p>
 )}
+
+          {/* Full submitted information */}
+          <button
+            onClick={toggleDetails}
+            className="inline-flex items-center gap-1.5 text-xs font-medium text-slate-600 hover:text-indigo-600 border border-slate-200 rounded-lg px-2.5 py-1"
+          >
+            <Eye className="h-3.5 w-3.5" />
+            {showDetails ? 'Hide full submission' : 'View full submission'}
+          </button>
+
+          {showDetails && (
+            loadingDetails
+              ? <p className="text-xs text-slate-400 mt-3">Loading submitted details…</p>
+              : <FullSubmission data={details} />
+          )}
 
           {showNotes && (
             <div className="mt-3">
@@ -472,24 +659,28 @@ function ResumeOrderCard({
             <option value="cancelled">Cancelled</option>
           </select>
 
-          <select
-            value={order.paymentStatus}
-            onChange={async (e) => {
-              try {
-                await authFetch(`/api/resume/orders/${order._id}`, {
-                  method: 'PATCH',
-                  headers: { 'Content-Type': 'application/json' },
-                  body: JSON.stringify({ paymentStatus: e.target.value }),
-                });
-                toast.success('Payment status updated');
-              } catch { toast.error('Failed'); }
-            }}
-            className="text-xs border border-slate-200 rounded-lg px-2 py-1.5 focus:outline-none focus:ring-2 focus:ring-indigo-500"
-          >
-            <option value="pending">Pending</option>
-            <option value="paid">Paid</option>
-            <option value="refunded">Refunded</option>
-          </select>
+          {/*
+            Payment status is NOT editable here. An order becomes "paid" only
+            when the backend verifies the Razorpay signature — otherwise revenue
+            could be faked from this panel. The only manual action allowed is
+            cancelling an order that was never paid.
+          */}
+          {isPaid ? (
+            <p className="text-[11px] text-center text-emerald-600 bg-emerald-50 border border-emerald-200 rounded-lg px-2 py-1.5">
+              Payment verified
+            </p>
+          ) : order.paymentStatus === 'cancelled' ? (
+            <p className="text-[11px] text-center text-slate-400 border border-slate-200 rounded-lg px-2 py-1.5">
+              Cancelled
+            </p>
+          ) : (
+            <button
+              onClick={() => onCancelPayment(order._id)}
+              className="text-xs px-3 py-1.5 bg-rose-50 text-rose-600 border border-rose-200 rounded-lg hover:bg-rose-100 font-medium"
+            >
+              Cancel order
+            </button>
+          )}
 
           <button
             onClick={() => {
@@ -565,18 +756,71 @@ export default function Admin() {
   const [resumeOrders, setResumeOrders] = useState<any[]>([]);
   const [loadingResumeOrders, setLoadingResumeOrders] = useState(false);
   const [resumeOrderFilter, setResumeOrderFilter] = useState('');
+  const [resumePaymentFilter, setResumePaymentFilter] = useState('');
+  // Authoritative, server-computed, PAID-ONLY totals.
+  const [resumeStats, setResumeStats] = useState<ResumeStats>(EMPTY_RESUME_STATS);
+  // Every payment row, unfiltered — used for totals so the active filter
+  // on the Payments tab can never change what Revenue says.
+  const [allPayments, setAllPayments] = useState<UnifiedPayment[]>([]);
+
+  const fetchResumeStats = async () => {
+    try {
+      const res = await authFetch('/api/resume/stats');
+      const data = await res.json();
+      if (res.ok && data?.success !== false) {
+        setResumeStats({
+          paidOrders: data.paidOrders ?? 0,
+          revenue: data.revenue ?? 0,
+          totalSubmissions: data.totalSubmissions ?? 0,
+          breakdown: { ...EMPTY_RESUME_STATS.breakdown, ...(data.breakdown || {}) },
+        });
+      }
+    } catch {
+      /* stats are non-critical — leave the last known values in place */
+    }
+  };
 
   const fetchResumeOrders = async () => {
     try {
       setLoadingResumeOrders(true);
-      const q = resumeOrderFilter ? `?status=${resumeOrderFilter}` : '';
-      const res = await authFetch(`/api/resume/orders${q}`);
+      const params = new URLSearchParams();
+      if (resumeOrderFilter) params.set('status', resumeOrderFilter);
+      if (resumePaymentFilter) params.set('paymentStatus', resumePaymentFilter);
+      const qs = params.toString();
+      const res = await authFetch(`/api/resume/orders${qs ? `?${qs}` : ''}`);
       const data = await res.json();
       setResumeOrders(data.orders || []);
+      // The route returns paid-only stats alongside the list.
+      if (data.stats) {
+        setResumeStats({
+          paidOrders: data.stats.paidOrders ?? 0,
+          revenue: data.stats.revenue ?? 0,
+          totalSubmissions: data.stats.totalSubmissions ?? 0,
+          breakdown: { ...EMPTY_RESUME_STATS.breakdown, ...(data.stats.breakdown || {}) },
+        });
+      } else {
+        fetchResumeStats();
+      }
     } catch {
       toast.error('Failed to load resume orders');
     } finally {
       setLoadingResumeOrders(false);
+    }
+  };
+
+  const cancelResumeOrderPayment = async (orderId: string) => {
+    try {
+      const res = await authFetch(`/api/resume/orders/${orderId}`, {
+        method: 'PATCH',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ paymentStatus: 'cancelled', status: 'cancelled' }),
+      });
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || 'Failed');
+      toast.success('Order cancelled');
+      fetchResumeOrders();
+    } catch (err: any) {
+      toast.error(err.message);
     }
   };
 
@@ -598,7 +842,7 @@ export default function Admin() {
 
   useEffect(() => {
     if (activeTab === 'resumeOrders') fetchResumeOrders();
-  }, [activeTab, resumeOrderFilter]);
+  }, [activeTab, resumeOrderFilter, resumePaymentFilter]);
 
   // ── Fetch Functions ──────────────────────────────────────────
   const fetchJobs = async () => {
@@ -660,7 +904,7 @@ export default function Admin() {
     const params = new URLSearchParams();
     if (paymentFilter !== 'all') params.set('status', paymentFilter);
     if (paymentSearch) params.set('search', paymentSearch);
- 
+
     const res = await authFetch(`/api/admin/payments?${params.toString()}`);
     const data = await res.json();
     setPayments(data.payments || []);
@@ -668,6 +912,21 @@ export default function Admin() {
     toast.error('Failed to load payments');
   } finally {
     setLoadingPayments(false);
+  }
+};
+
+/**
+ * Totals must NOT come from the filtered list — otherwise clicking "Pending"
+ * would make Revenue show pending money. This pulls the unfiltered set once
+ * and counts only genuinely successful payments from it.
+ */
+const fetchPaymentTotals = async () => {
+  try {
+    const res = await authFetch('/api/admin/payments');
+    const data = await res.json();
+    setAllPayments(data.payments || []);
+  } catch {
+    /* non-critical */
   }
 };
 
@@ -695,8 +954,15 @@ export default function Admin() {
   useEffect(() => { if (activeTab === 'employers') fetchEmployers(); }, [activeTab, employerFilter]);
   useEffect(() => { if (activeTab === 'pendingJobs') fetchPendingJobs(); }, [activeTab]);
   useEffect(() => { if (activeTab === 'payments') fetchPayments(); }, [activeTab, paymentFilter,paymentSearch]);
+  useEffect(() => { if (activeTab === 'payments') { fetchPaymentTotals(); fetchResumeStats(); } }, [activeTab]);
   useEffect(() => { if (activeTab === 'applications') fetchApplications(); }, [activeTab]);
-  useEffect(() => { if (activeTab === 'dashboard') { fetchPendingJobs(); fetchPayments(); } }, [activeTab]);
+  useEffect(() => {
+    if (activeTab === 'dashboard') {
+      fetchPendingJobs();
+      fetchPaymentTotals();
+      fetchResumeStats();
+    }
+  }, [activeTab]);
 
   // ── Employer Actions ─────────────────────────────────────────
   const handleApproveEmployer = async (id: string) => {
@@ -963,13 +1229,50 @@ export default function Admin() {
 
   const filteredPayments = payments;
 
-  const paymentStats = {
-  total: payments.length,
-  success: payments.filter(p => p.status === 'success').length,
-  pending: payments.filter(p => p.status === 'pending').length,
-  failed: payments.filter(p => p.status === 'failed').length,
-  revenue: payments.filter(p => p.status === 'success').reduce((s, p) => s + p.amount, 0),
-};
+  /**
+   * ── REVENUE ACCOUNTING ──────────────────────────────────────────────
+   * Computed from `allPayments` (the UNFILTERED set), never from the rows
+   * currently rendered — so selecting the "Pending" filter cannot change
+   * what Revenue shows.
+   *
+   * Only rows with status === 'success' are summed. Form submissions,
+   * payment-initiated, pending, failed, cancelled and abandoned attempts
+   * contribute nothing.
+   *
+   * Resume-order revenue is taken from `resumeStats`, which the backend
+   * computes with an aggregation over paymentStatus === 'paid' only. That
+   * number is authoritative: if the payments feed ever mislabels a resume
+   * order, the backend figure still wins.
+   */
+  const paymentStats = useMemo(() => {
+    const rows = allPayments.length ? allPayments : payments;
+
+    const isSuccessful = (p: UnifiedPayment) => p.status === 'success';
+    const employerRows = rows.filter((p) => p.type !== 'resume_order');
+    const resumeRows = rows.filter((p) => p.type === 'resume_order');
+
+    const employerRevenue = employerRows
+      .filter(isSuccessful)
+      .reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+
+    // Backend aggregation wins for resume orders; fall back to the feed only
+    // if /api/resume/stats hasn't answered yet.
+    const resumeRevenue = resumeStats.revenue
+      || resumeRows.filter(isSuccessful).reduce((sum, p) => sum + (Number(p.amount) || 0), 0);
+
+    const resumePaidCount = resumeStats.paidOrders || resumeRows.filter(isSuccessful).length;
+
+    return {
+      total: rows.length,
+      success: employerRows.filter(isSuccessful).length + resumePaidCount,
+      pending: rows.filter((p) => p.status === 'pending').length,
+      failed: rows.filter((p) => p.status === 'failed').length,
+      revenue: employerRevenue + resumeRevenue,
+      employerRevenue,
+      resumeRevenue,
+      resumePaidOrders: resumePaidCount,
+    };
+  }, [allPayments, payments, resumeStats]);
 
   // ── Nav config ───────────────────────────────────────────────
   const navItems: { key: TabKey; label: string; icon: React.ReactNode; badge?: number }[] = [
@@ -1450,10 +1753,37 @@ export default function Admin() {
                 <RefreshButton onClick={fetchResumeOrders} />
               </SectionHeader>
 
-              <div className="flex gap-2 flex-wrap mb-5">
+              {/* Paid-only totals, computed by the backend. Unaffected by the filters below. */}
+              <div className="grid grid-cols-2 md:grid-cols-5 gap-3 mb-6">
+                <StatCard label="Paid orders" value={resumeStats.paidOrders} icon={<CheckCircle className="h-4 w-4" />} accent="#16A34A" />
+                <StatCard label="Revenue" value={`₹${resumeStats.revenue.toLocaleString('en-IN')}`} icon={<IndianRupee className="h-4 w-4" />} accent="#4F46E5" />
+                <StatCard label="Awaiting payment" value={resumeStats.breakdown.pending + resumeStats.breakdown.created} icon={<Calendar className="h-4 w-4" />} accent="#D97706" />
+                <StatCard label="Failed" value={resumeStats.breakdown.failed} icon={<XCircle className="h-4 w-4" />} accent="#DC2626" />
+                <StatCard label="All submissions" value={resumeStats.totalSubmissions} icon={<Inbox className="h-4 w-4" />} accent="#64748B" />
+              </div>
+
+              <p className="text-xs text-slate-400 mb-4">
+                Revenue counts verified payments only — form submissions and abandoned or failed
+                checkouts are listed below but never added to the total.
+              </p>
+
+              <div className="flex gap-2 flex-wrap mb-3">
                 {['', 'new', 'contacted', 'in_progress', 'delivered', 'cancelled'].map((s) => (
                   <FilterPill key={s} active={resumeOrderFilter === s} onClick={() => setResumeOrderFilter(s)}>
                     {s === '' ? 'All' : s.replace('_', ' ').replace(/\b\w/g, c => c.toUpperCase())}
+                  </FilterPill>
+                ))}
+              </div>
+
+              <div className="flex gap-2 flex-wrap mb-5">
+                {[
+                  { v: '', label: 'Any payment' },
+                  { v: 'paid', label: 'Paid only' },
+                  { v: 'pending', label: 'Not paid' },
+                  { v: 'failed', label: 'Failed' },
+                ].map((f) => (
+                  <FilterPill key={f.v} active={resumePaymentFilter === f.v} onClick={() => setResumePaymentFilter(f.v)}>
+                    {f.label}
                   </FilterPill>
                 ))}
               </div>
@@ -1470,6 +1800,7 @@ export default function Admin() {
     order={order}
     onUpdateStatus={updateResumeOrderStatus}
     onViewResume={handleViewOrderResume}
+    onCancelPayment={cancelResumeOrderPayment}
   />
 ))}
                 </div>
@@ -1484,13 +1815,24 @@ export default function Admin() {
                 <RefreshButton onClick={fetchPayments} />
               </SectionHeader>
 
-              <div className="grid grid-cols-2 md:grid-cols-5 gap-3 mb-6">
-                <StatCard label="Total" value={paymentStats.total} icon={<CreditCard className="h-4 w-4" />} accent="#64748B" />
+              <div className="grid grid-cols-2 md:grid-cols-5 gap-3 mb-4">
+                <StatCard label="All records" value={paymentStats.total} icon={<CreditCard className="h-4 w-4" />} accent="#64748B" />
                 <StatCard label="Successful" value={paymentStats.success} icon={<CheckCircle className="h-4 w-4" />} accent="#16A34A" />
                 <StatCard label="Pending" value={paymentStats.pending} icon={<Calendar className="h-4 w-4" />} accent="#D97706" />
                 <StatCard label="Failed" value={paymentStats.failed} icon={<XCircle className="h-4 w-4" />} accent="#DC2626" />
                 <StatCard label="Revenue" value={`₹${paymentStats.revenue.toLocaleString('en-IN')}`} icon={<IndianRupee className="h-4 w-4" />} accent="#4F46E5" />
               </div>
+
+              <p className="text-xs text-slate-400 mb-6">
+                Revenue counts verified successful payments only
+                {' — '}
+                <span className="text-slate-500">
+                  employer plans ₹{paymentStats.employerRevenue.toLocaleString('en-IN')} ·
+                  {' '}resume writing ₹{paymentStats.resumeRevenue.toLocaleString('en-IN')}
+                  {' '}({paymentStats.resumePaidOrders} paid {paymentStats.resumePaidOrders === 1 ? 'order' : 'orders'})
+                </span>.
+                {' '}Pending and failed records are listed for reference but excluded from the total.
+              </p>
 
               <div className="flex flex-wrap gap-3 mb-5">
                 <div className="flex gap-2 flex-wrap">

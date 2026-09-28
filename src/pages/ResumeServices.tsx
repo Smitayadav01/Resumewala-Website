@@ -12,6 +12,9 @@ import {
   X,
   Loader2,
   Lock,
+  Trash2,
+  Sparkles,
+  RotateCcw,
 } from "lucide-react";
 import resumeSample1 from "../assets/resume-sample-1.png";
 import resumeSample2 from "../assets/resume-sample-2.png";
@@ -62,7 +65,7 @@ const FAQS = [
   },
   {
     q: "How do I place an order?",
-    a: "Fill the short form below — your details, career info, and (optionally) your current resume. At the last step you'll pay ₹99 securely online and your order is confirmed instantly.",
+    a: "Fill the short form below — your details, experience, education and skills. At the last step you'll pay ₹99 securely online and your order is confirmed instantly.",
   },
   {
     q: "How long does delivery take?",
@@ -119,24 +122,355 @@ const FEATURES = [
   "Delivered within 36–48 hrs",
 ];
 
-const INITIAL_FORM = {
-  name: "",
-  email: "",
-  mobile: "",
-  experience: "",
-  targetRole: "",
-  package: "professional",
-  message: "",
+/* =========================================================
+   RESUME BUILDER — TYPES
+========================================================= */
+
+interface PersonalInfo {
+  name: string;
+  mobile: string;
+  email: string;
+  pincode: string;
+  targetRole: string;
+  linkedin: string;
+  otherLink: string;
+}
+
+interface ExperienceItem {
+  company: string;
+  role: string;
+  startMonth: string;
+  startYear: string;
+  endMonth: string;
+  endYear: string;
+  present: boolean;
+  description: string;
+}
+
+interface EducationItem {
+  qualification: string;
+  institution: string;
+  year: string;
+  marks: string;
+}
+
+interface ProjectItem {
+  title: string;
+  description: string;
+  link: string;
+}
+
+interface CertificationItem {
+  name: string;
+  issuedBy: string;
+  link: string;
+}
+
+interface ArticleItem {
+  title: string;
+  publication: string;
+  link: string;
+}
+
+interface AwardItem {
+  name: string;
+  givenBy: string;
+  year: string;
+}
+
+interface VolunteerItem {
+  organisation: string;
+  role: string;
+  description: string;
+}
+
+interface Builder {
+  personal: PersonalInfo;
+  experience: ExperienceItem[];
+  education: EducationItem[];
+  skills: string;
+  projects: ProjectItem[];
+  certifications: CertificationItem[];
+  languages: string;
+  articles: ArticleItem[];
+  awards: AwardItem[];
+  volunteering: VolunteerItem[];
+  hobbies: string;
+}
+
+type ListField = "experience" | "education" | "projects" | "certifications" | "articles" | "awards" | "volunteering";
+type ListExtraKey = "projects" | "certifications" | "articles" | "awards" | "volunteering";
+type TextExtraKey = "languages" | "hobbies";
+type ExtraKey = ListExtraKey | TextExtraKey;
+type SectionKey = "personal" | "experience" | "education" | "skills" | ExtraKey;
+
+const MONTHS = [
+  "January", "February", "March", "April", "May", "June",
+  "July", "August", "September", "October", "November", "December",
+];
+
+const CURRENT_YEAR = new Date().getFullYear();
+const YEARS = Array.from({ length: CURRENT_YEAR + 1 - 1985 }, (_, i) => String(CURRENT_YEAR - i));
+
+const QUALIFICATIONS = [
+  "10th", "12th", "Diploma", "ITI", "B.A.", "B.Com", "B.Sc", "BBA", "BCA",
+  "B.E. / B.Tech", "B.Pharm", "M.A.", "M.Com", "M.Sc", "MBA", "MCA",
+  "M.E. / M.Tech", "Other",
+];
+
+const blankExperience = (): ExperienceItem => ({
+  company: "", role: "", startMonth: "", startYear: "", endMonth: "", endYear: "", present: false, description: "",
+});
+const blankEducation = (): EducationItem => ({ qualification: "", institution: "", year: "", marks: "" });
+const blankProject = (): ProjectItem => ({ title: "", description: "", link: "" });
+const blankCertification = (): CertificationItem => ({ name: "", issuedBy: "", link: "" });
+const blankArticle = (): ArticleItem => ({ title: "", publication: "", link: "" });
+const blankAward = (): AwardItem => ({ name: "", givenBy: "", year: "" });
+const blankVolunteer = (): VolunteerItem => ({ organisation: "", role: "", description: "" });
+
+const BLANKS: Record<ListField, () => any> = {
+  experience: blankExperience,
+  education: blankEducation,
+  projects: blankProject,
+  certifications: blankCertification,
+  articles: blankArticle,
+  awards: blankAward,
+  volunteering: blankVolunteer,
 };
 
-type FormDataState = typeof INITIAL_FORM;
+function makeInitialBuilder(): Builder {
+  return {
+    personal: { name: "", mobile: "", email: "", pincode: "", targetRole: "", linkedin: "", otherLink: "" },
+    experience: [blankExperience()],
+    education: [blankEducation()],
+    skills: "",
+    projects: [],
+    certifications: [],
+    languages: "",
+    articles: [],
+    awards: [],
+    volunteering: [],
+    hobbies: "",
+  };
+}
 
-const STEP_LABELS = ["Your details", "Career info", "Upload resume", "Review & pay"];
+const EXTRA_LABELS: Record<ExtraKey, string> = {
+  projects: "Projects",
+  certifications: "Certifications",
+  languages: "Languages",
+  articles: "Published articles",
+  awards: "Awards",
+  volunteering: "Volunteering",
+  hobbies: "Hobbies",
+};
+
+const EXTRA_ORDER: ExtraKey[] = ["projects", "certifications", "languages", "articles", "awards", "volunteering", "hobbies"];
+
+interface ListFieldSpec {
+  name: string;
+  label: string;
+  placeholder?: string;
+  type?: "text" | "textarea" | "year";
+}
+
+const LIST_EXTRAS: Record<ListExtraKey, { addLabel: string; fields: ListFieldSpec[] }> = {
+  projects: {
+    addLabel: "+ Add another project",
+    fields: [
+      { name: "title", label: "Project title", placeholder: "e.g. Inventory tracker app" },
+      { name: "description", label: "What was it about?", type: "textarea", placeholder: "Briefly describe the project and your role in it" },
+      { name: "link", label: "Link (optional)", placeholder: "https://..." },
+    ],
+  },
+  certifications: {
+    addLabel: "+ Add another certification",
+    fields: [
+      { name: "name", label: "Certification name", placeholder: "e.g. Tally Prime Certification" },
+      { name: "issuedBy", label: "Issued by", placeholder: "e.g. Tally Education" },
+      { name: "link", label: "Link (optional)", placeholder: "https://..." },
+    ],
+  },
+  articles: {
+    addLabel: "+ Add another article",
+    fields: [
+      { name: "title", label: "Article title", placeholder: "e.g. 5 Tips for GST Filing" },
+      { name: "publication", label: "Published on", placeholder: "e.g. Medium, LinkedIn" },
+      { name: "link", label: "Link (optional)", placeholder: "https://..." },
+    ],
+  },
+  awards: {
+    addLabel: "+ Add another award",
+    fields: [
+      { name: "name", label: "Award name", placeholder: "e.g. Employee of the Month" },
+      { name: "givenBy", label: "Given by", placeholder: "e.g. XYZ Pvt Ltd" },
+      { name: "year", label: "Year", type: "year" },
+    ],
+  },
+  volunteering: {
+    addLabel: "+ Add another volunteering role",
+    fields: [
+      { name: "organisation", label: "Organisation", placeholder: "e.g. Red Cross" },
+      { name: "role", label: "Role", placeholder: "e.g. Event Volunteer" },
+      { name: "description", label: "What did you do?", type: "textarea" },
+    ],
+  },
+};
+
+const TEXT_EXTRAS: Record<TextExtraKey, { placeholder: string }> = {
+  languages: { placeholder: "Comma separated, e.g. Hindi, English, Marathi" },
+  hobbies: { placeholder: "Comma separated, e.g. Reading, Cricket, Painting" },
+};
+
+const SAMPLES: { label: string; targetRole: string; skills: string; languages: string; hobbies: string }[] = [
+  { label: "Accounts & Finance", targetRole: "Accounts Executive", skills: "Tally, GST filing, MS Excel, Bank reconciliation", languages: "Hindi, English", hobbies: "Reading, Badminton" },
+  { label: "IT / Software", targetRole: "Software Developer", skills: "JavaScript, React, Node.js, SQL, Git", languages: "Hindi, English", hobbies: "Coding, Chess" },
+  { label: "HR", targetRole: "HR Executive", skills: "Recruitment, Onboarding, MS Excel, Employee engagement", languages: "Hindi, English", hobbies: "Reading, Volunteering" },
+  { label: "Sales & Marketing", targetRole: "Sales Executive", skills: "Lead generation, Client relations, MS Office, Negotiation", languages: "Hindi, English", hobbies: "Cricket, Networking" },
+  { label: "Customer Support (fresher)", targetRole: "Customer Support Associate", skills: "Communication, MS Excel, Problem solving", languages: "Hindi, English", hobbies: "Music, Reading" },
+];
+
+const mobileRegex = /^[6-9]\d{9}$/;
+const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
+
+function isBlankEntry(entry: Record<string, any>): boolean {
+  return Object.entries(entry).every(([key, value]) => {
+    if (key === "present") return true;
+    return typeof value !== "string" || value.trim() === "";
+  });
+}
+
+const STEP_LABELS = ["Build your resume", "Review & pay"];
+
+/* =========================================================
+   SHARED UI PIECES (module-level so inputs never lose focus)
+========================================================= */
+
+function Field({
+  label,
+  required,
+  children,
+}: {
+  label: string;
+  required?: boolean;
+  children: React.ReactNode;
+}) {
+  return (
+    <div>
+      <label className="mb-1.5 block text-sm font-medium text-gray-700">
+        {label} {required && <span className="text-red-500">*</span>}
+      </label>
+      {children}
+    </div>
+  );
+}
+
+const inputClass =
+  "w-full rounded-lg border border-gray-300 bg-white px-4 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500";
+
+function SectionShell({
+  title,
+  subtitle,
+  isOpen,
+  onToggle,
+  isDone,
+  onRemove,
+  children,
+}: {
+  title: string;
+  subtitle?: string;
+  isOpen: boolean;
+  onToggle: () => void;
+  isDone?: boolean;
+  onRemove?: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="rounded-xl border border-gray-200 bg-white">
+      <button
+        type="button"
+        onClick={onToggle}
+        className="flex w-full items-center justify-between gap-3 px-5 py-4 text-left"
+      >
+        <span className="flex items-center gap-2">
+          <span className="text-sm font-bold text-gray-900">{title}</span>
+          {isDone && <CheckCircle className="h-4 w-4 text-green-500" />}
+        </span>
+        <span className="flex items-center gap-3">
+          {subtitle && !isOpen && <span className="text-xs text-gray-400">{subtitle}</span>}
+          {onRemove && (
+            <span
+              role="button"
+              tabIndex={0}
+              onClick={(e) => {
+                e.stopPropagation();
+                onRemove();
+              }}
+              className="text-xs font-medium text-red-500 hover:underline"
+            >
+              Remove
+            </span>
+          )}
+          <ChevronDown className={`h-4 w-4 flex-shrink-0 text-gray-400 transition-transform ${isOpen ? "rotate-180" : ""}`} />
+        </span>
+      </button>
+      {isOpen && <div className="border-t border-gray-100 px-5 py-5">{children}</div>}
+    </div>
+  );
+}
+
+function EntryCard({
+  title,
+  onRemove,
+  children,
+}: {
+  title: string;
+  onRemove: () => void;
+  children: React.ReactNode;
+}) {
+  return (
+    <div className="rounded-lg border border-gray-200 bg-gray-50 p-4">
+      <div className="mb-3 flex items-center justify-between">
+        <span className="text-sm font-semibold text-gray-800">{title}</span>
+        <button
+          type="button"
+          onClick={onRemove}
+          className="inline-flex items-center gap-1 text-xs font-medium text-red-500 hover:underline"
+          aria-label={`Remove ${title}`}
+        >
+          <Trash2 className="h-3.5 w-3.5" />
+          Delete
+        </button>
+      </div>
+      <div className="space-y-3">{children}</div>
+    </div>
+  );
+}
+
+function AddButton({ label, onClick }: { label: string; onClick: () => void }) {
+  return (
+    <button
+      type="button"
+      onClick={onClick}
+      className="mt-1 text-sm font-semibold text-blue-600 hover:text-blue-700"
+    >
+      {label}
+    </button>
+  );
+}
+
+/* =========================================================
+   MAIN COMPONENT
+========================================================= */
 
 export default function ResumeServices() {
   const navigate = useNavigate();
 
-  const [form, setForm] = useState<FormDataState>(INITIAL_FORM);
+  const [builder, setBuilder] = useState<Builder>(makeInitialBuilder());
+  const [activeExtras, setActiveExtras] = useState<ExtraKey[]>([]);
+  const [openSection, setOpenSection] = useState<SectionKey | null>("personal");
+  const [showLinks, setShowLinks] = useState(false);
+  const [showSamples, setShowSamples] = useState(false);
+
   const [file, setFile] = useState<File | null>(null);
   const [submitting, setSubmitting] = useState(false);
   const [openFaq, setOpenFaq] = useState<number | null>(null);
@@ -146,13 +480,85 @@ export default function ResumeServices() {
   const fileRef = useRef<HTMLInputElement>(null);
   const formRef = useRef<HTMLDivElement>(null);
 
-  const handleChange = (
-    e: React.ChangeEvent<HTMLInputElement | HTMLTextAreaElement | HTMLSelectElement>
-  ) => {
-    const { name, value } = e.target;
-    setForm((prev) => ({ ...prev, [name]: value }));
+  const scrollToForm = () => {
+    formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
   };
 
+  /* ---------- personal ---------- */
+  const updatePersonal = (field: keyof PersonalInfo, value: string) => {
+    setBuilder((prev) => ({ ...prev, personal: { ...prev.personal, [field]: value } }));
+  };
+
+  /* ---------- simple string fields (skills, languages, hobbies) ---------- */
+  const updateTextField = (field: "skills" | "languages" | "hobbies", value: string) => {
+    setBuilder((prev) => ({ ...prev, [field]: value }));
+  };
+
+  /* ---------- repeatable list fields ---------- */
+  const updateArrayItem = (field: ListField, index: number, patch: Record<string, any>) => {
+    setBuilder((prev) => {
+      const list = [...(prev[field] as any[])];
+      list[index] = { ...list[index], ...patch };
+      return { ...prev, [field]: list };
+    });
+  };
+
+  const addArrayItem = (field: ListField) => {
+    setBuilder((prev) => ({ ...prev, [field]: [...(prev[field] as any[]), BLANKS[field]()] }));
+  };
+
+  const removeArrayItem = (field: ListField, index: number) => {
+    setBuilder((prev) => ({ ...prev, [field]: (prev[field] as any[]).filter((_, i) => i !== index) }));
+  };
+
+  /* ---------- accordion + extras ---------- */
+  const toggleSection = (key: SectionKey) => {
+    setOpenSection((prev) => (prev === key ? null : key));
+  };
+
+  const activateExtra = (key: ExtraKey) => {
+    setActiveExtras((prev) => (prev.includes(key) ? prev : [...prev, key]));
+    if ((Object.keys(LIST_EXTRAS) as ListExtraKey[]).includes(key as ListExtraKey)) {
+      const listKey = key as ListExtraKey;
+      setBuilder((prev) => (prev[listKey].length === 0 ? { ...prev, [listKey]: [BLANKS[listKey]()] } : prev));
+    }
+    setOpenSection(key);
+  };
+
+  const deactivateExtra = (key: ExtraKey) => {
+    setActiveExtras((prev) => prev.filter((k) => k !== key));
+    setOpenSection((prev) => (prev === key ? null : prev));
+    if ((Object.keys(LIST_EXTRAS) as ListExtraKey[]).includes(key as ListExtraKey)) {
+      setBuilder((prev) => ({ ...prev, [key]: [] }));
+    } else {
+      setBuilder((prev) => ({ ...prev, [key]: "" }));
+    }
+  };
+
+  const resetBuilder = () => {
+    setBuilder(makeInitialBuilder());
+    setActiveExtras([]);
+    setOpenSection("personal");
+    setFile(null);
+    if (fileRef.current) fileRef.current.value = "";
+    toast.info("Form has been reset.");
+  };
+
+  const applySample = (sample: (typeof SAMPLES)[number]) => {
+    setBuilder((prev) => ({
+      ...prev,
+      personal: { ...prev.personal, targetRole: sample.targetRole },
+      skills: sample.skills,
+      languages: sample.languages,
+      hobbies: sample.hobbies,
+    }));
+    setActiveExtras((prev) => Array.from(new Set([...prev, "languages", "hobbies"] as ExtraKey[])));
+    setShowSamples(false);
+    setOpenSection("skills");
+    toast.success(`Filled in a starting point for "${sample.label}" — edit anything you like.`);
+  };
+
+  /* ---------- resume file (attached to the order, as before) ---------- */
   const handleFileChange = (e: React.ChangeEvent<HTMLInputElement>) => {
     const selectedFile = e.target.files?.[0];
     if (!selectedFile) return;
@@ -181,6 +587,7 @@ export default function ResumeServices() {
     }
 
     setFile(selectedFile);
+    toast.success("Resume attached — it'll be sent to our writers along with your details.");
   };
 
   const removeFile = () => {
@@ -188,63 +595,95 @@ export default function ResumeServices() {
     if (fileRef.current) fileRef.current.value = "";
   };
 
-  const scrollToForm = () => {
-    formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-  };
+  /* ---------- validation ---------- */
+  const validateBuilder = (): { message: string; section: SectionKey } | null => {
+    const p = builder.personal;
+    if (!p.name.trim()) return { message: "Please enter your full name", section: "personal" };
+    if (!p.mobile.trim() || !mobileRegex.test(p.mobile.trim()))
+      return { message: "Please enter a valid 10-digit mobile number", section: "personal" };
+    if (!p.email.trim() || !emailRegex.test(p.email.trim()))
+      return { message: "Please enter a valid email address", section: "personal" };
+    if (!p.targetRole.trim()) return { message: "Please tell us the job you want", section: "personal" };
+    if (p.pincode.trim() && !/^\d{6}$/.test(p.pincode.trim()))
+      return { message: "Pincode must be 6 digits", section: "personal" };
 
-  const mobileRegex = /^[6-9]\d{9}$/;
-
-  const validateStep = (currentStep: number): boolean => {
-    if (currentStep === 0) {
-      if (!form.name.trim() || !form.email.trim() || !form.mobile.trim()) {
-        toast.error("Please fill in your name, email, and mobile number");
-        return false;
-      }
-      if (!mobileRegex.test(form.mobile.trim())) {
-        toast.error("Please enter a valid 10-digit mobile number");
-        return false;
-      }
-      const emailRegex = /^[^\s@]+@[^\s@]+\.[^\s@]+$/;
-      if (!emailRegex.test(form.email.trim())) {
-        toast.error("Please enter a valid email address");
-        return false;
-      }
-      return true;
+    for (const job of builder.experience) {
+      if (isBlankEntry(job)) continue;
+      if (!job.company.trim()) return { message: "Please add the company name for your job entry, or remove it", section: "experience" };
+      if (!job.startMonth || !job.startYear) return { message: "Please add a start month & year for your job entry", section: "experience" };
+      if (!job.present && (!job.endMonth || !job.endYear))
+        return { message: "Please add an end month & year, or mark the job as current", section: "experience" };
     }
-    if (currentStep === 1) {
-      if (!form.targetRole.trim()) {
-        toast.error("Please tell us your target job role");
-        return false;
-      }
-      return true;
+
+    for (const edu of builder.education) {
+      if (isBlankEntry(edu)) continue;
+      if (!edu.qualification.trim() || !edu.institution.trim() || !edu.year.trim())
+        return { message: "Please fill qualification, institution and year for your education entry, or remove it", section: "education" };
     }
-    return true;
+
+    for (const key of Object.keys(LIST_EXTRAS) as ListExtraKey[]) {
+      if (!activeExtras.includes(key)) continue;
+      for (const entry of builder[key]) {
+        if (isBlankEntry(entry)) continue;
+      }
+    }
+
+    return null;
   };
 
-  const goNext = () => {
-    if (!validateStep(step)) return;
-    setStep((prev) => Math.min(prev + 1, STEP_LABELS.length - 1));
-    setTimeout(() => {
-      formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" });
-    }, 50);
+  /* ---------- assemble payload ---------- */
+  const buildDetails = () => {
+    const experience = builder.experience.filter((e) => !isBlankEntry(e));
+    const education = builder.education.filter((e) => !isBlankEntry(e));
+
+    const details: Record<string, any> = {
+      personal: builder.personal,
+      experience,
+      education,
+      skills: builder.skills
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean),
+    };
+
+    (Object.keys(LIST_EXTRAS) as ListExtraKey[]).forEach((key) => {
+      if (!activeExtras.includes(key)) return;
+      const list = (builder[key] as any[]).filter((e) => !isBlankEntry(e));
+      if (list.length) details[key] = list;
+    });
+
+    (Object.keys(TEXT_EXTRAS) as TextExtraKey[]).forEach((key) => {
+      if (!activeExtras.includes(key)) return;
+      const value = (builder[key] as string)
+        .split(",")
+        .map((s) => s.trim())
+        .filter(Boolean);
+      if (value.length) details[key] = value;
+    });
+
+    return details;
   };
 
-  const goBack = () => setStep((prev) => Math.max(prev - 1, 0));
-
-  const jumpToStep = (target: number) => {
-    if (target > step) return;
-    setStep(target);
-  };
-
-  const handlePayAndSubmit = async () => {
-    if (!form.name.trim() || !form.email.trim() || !form.mobile.trim() || !form.targetRole.trim()) {
-      toast.error("Please fill all required fields");
-      setStep(0);
+  const handleMakeResume = () => {
+    const error = validateBuilder();
+    if (error) {
+      toast.error(error.message);
+      setOpenSection(error.section);
       return;
     }
-    if (!mobileRegex.test(form.mobile.trim())) {
-      toast.error("Please enter a valid 10-digit mobile number");
+    setStep(1);
+    setTimeout(() => formRef.current?.scrollIntoView({ behavior: "smooth", block: "start" }), 50);
+  };
+
+  const goBackToBuilder = () => setStep(0);
+
+  /* ---------- payment (unchanged flow, now carries resumeData) ---------- */
+  const handlePayAndSubmit = async () => {
+    const error = validateBuilder();
+    if (error) {
+      toast.error(error.message);
       setStep(0);
+      setOpenSection(error.section);
       return;
     }
     if (!API_URL) {
@@ -281,8 +720,16 @@ export default function ResumeServices() {
         throw new Error("Razorpay Checkout is unavailable.");
       }
 
+      const details = buildDetails();
       const data = new FormData();
-      Object.entries(form).forEach(([key, value]) => data.append(key, value));
+      data.append("name", builder.personal.name.trim());
+      data.append("email", builder.personal.email.trim());
+      data.append("mobile", builder.personal.mobile.trim());
+      data.append("targetRole", builder.personal.targetRole.trim());
+      data.append("experience", builder.experience.some((e) => !isBlankEntry(e)) ? "Experienced" : "Fresher");
+      data.append("package", "professional");
+      data.append("message", "");
+      data.append("resumeData", JSON.stringify(details));
       if (file) data.append("resume", file);
 
       const response = await fetch(`${API_URL}/api/resume/order`, {
@@ -312,9 +759,9 @@ export default function ResumeServices() {
         description: result.razorpay.description,
         order_id: result.razorpay.orderId,
         prefill: {
-          name: form.name.trim(),
-          email: form.email.trim(),
-          contact: form.mobile.trim(),
+          name: builder.personal.name.trim(),
+          email: builder.personal.email.trim(),
+          contact: builder.personal.mobile.trim(),
         },
         theme: { color: "#2563eb" },
         handler: async (paymentResponse: RazorpayPaymentResponse) => {
@@ -342,12 +789,29 @@ export default function ResumeServices() {
             }
 
             toast.success("Payment successful! Your resume order is confirmed.");
-            setForm(INITIAL_FORM);
-            removeFile();
+            resetBuilder();
             setStep(0);
 
+            // The server-signed receipt token is what unlocks the thank-you
+            // page. Without it that page shows nothing, so the URL alone is
+            // useless to anyone who hasn't actually paid.
+            const receiptToken = verifyResult?.receiptToken || "";
+            if (receiptToken) {
+              try {
+                sessionStorage.setItem("rw_resume_receipt", receiptToken);
+              } catch {
+                /* ignore — navigation state still carries the token */
+              }
+            }
+
             navigate("/resume-services/thank-you", {
-              state: { package: "professional", amount: PRICE, orderId: result.orderId },
+              replace: true,
+              state: {
+                receiptToken,
+                orderId: result.orderId,
+                package: "professional",
+                amount: PRICE,
+              },
             });
           } catch (error) {
             console.error("Payment verification error:", error);
@@ -376,6 +840,83 @@ export default function ResumeServices() {
       toast.error(message);
     }
   };
+
+  /* ---------- generic renderer for list-type extras ---------- */
+  const renderListExtra = (key: ListExtraKey) => {
+    const config = LIST_EXTRAS[key];
+    const entries = builder[key];
+    return (
+      <div className="space-y-4">
+        {entries.map((entry: any, index: number) => (
+          <EntryCard
+            key={index}
+            title={`${EXTRA_LABELS[key]} ${index + 1}`}
+            onRemove={() => removeArrayItem(key, index)}
+          >
+            {config.fields.map((f) => (
+              <Field key={f.name} label={f.label}>
+                {f.type === "textarea" ? (
+                  <textarea
+                    rows={3}
+                    placeholder={f.placeholder}
+                    value={entry[f.name]}
+                    onChange={(e) => updateArrayItem(key, index, { [f.name]: e.target.value })}
+                    className={`${inputClass} resize-none`}
+                  />
+                ) : f.type === "year" ? (
+                  <select
+                    value={entry[f.name]}
+                    onChange={(e) => updateArrayItem(key, index, { [f.name]: e.target.value })}
+                    className={inputClass}
+                  >
+                    <option value="">Select year</option>
+                    {YEARS.map((y) => (
+                      <option key={y} value={y}>{y}</option>
+                    ))}
+                  </select>
+                ) : (
+                  <input
+                    type="text"
+                    placeholder={f.placeholder}
+                    value={entry[f.name]}
+                    onChange={(e) => updateArrayItem(key, index, { [f.name]: e.target.value })}
+                    className={inputClass}
+                  />
+                )}
+              </Field>
+            ))}
+          </EntryCard>
+        ))}
+        <AddButton label={config.addLabel} onClick={() => addArrayItem(key)} />
+      </div>
+    );
+  };
+
+  const renderTextExtra = (key: TextExtraKey) => (
+    <Field label={EXTRA_LABELS[key]}>
+      <textarea
+        rows={2}
+        placeholder={TEXT_EXTRAS[key].placeholder}
+        value={builder[key]}
+        onChange={(e) => updateTextField(key, e.target.value)}
+        className={`${inputClass} resize-none`}
+      />
+    </Field>
+  );
+
+  const inactiveExtras = EXTRA_ORDER.filter((key) => !activeExtras.includes(key));
+
+  const reviewSummary: [string, string][] = [
+    ["Name", builder.personal.name || "—"],
+    ["Email", builder.personal.email || "—"],
+    ["Mobile", builder.personal.mobile || "—"],
+    ["Job you want", builder.personal.targetRole || "—"],
+    ["Experience entries", String(builder.experience.filter((e) => !isBlankEntry(e)).length)],
+    ["Education entries", String(builder.education.filter((e) => !isBlankEntry(e)).length)],
+    ["Skills", builder.skills ? builder.skills.split(",").filter((s) => s.trim()).length + " added" : "None added"],
+    ["Extra sections", activeExtras.length ? activeExtras.map((k) => EXTRA_LABELS[k]).join(", ") : "None"],
+    ["Resume uploaded", file ? file.name : "Not uploaded"],
+  ];
 
   return (
     <div className="min-h-screen bg-white text-gray-900">
@@ -422,7 +963,7 @@ export default function ResumeServices() {
 
             <dl className="grid grid-cols-3 gap-6 border-t border-white/15 pt-6 lg:grid-cols-1 lg:gap-5 lg:border-t-0 lg:border-l lg:pl-8 lg:pt-0">
               {[
-                // { n: "500+", l: "Resumes delivered" },
+                { n: "500+", l: "Resumes delivered" },
                 { n: "4.9", l: "Average rating" },
                 { n: "36 hrs", l: "Typical turnaround" },
               ].map((item) => (
@@ -580,7 +1121,6 @@ export default function ResumeServices() {
             <button
               type="button"
               onClick={() => {
-                setForm((prev) => ({ ...prev, package: "professional" }));
                 setStep(0);
                 setTimeout(scrollToForm, 100);
               }}
@@ -601,7 +1141,7 @@ export default function ResumeServices() {
           <h2 className="text-3xl font-bold text-gray-900">How it works</h2>
           <div className="mt-12 grid gap-x-8 gap-y-10 sm:grid-cols-2 md:grid-cols-4">
             {[
-              { step: "1", title: "Fill the form", desc: "Share your details, target role, and current resume." },
+              { step: "1", title: "Fill the form", desc: "Share your details, experience, education and skills." },
               { step: "2", title: "Pay securely", desc: "Confirm your order with a quick ₹99 payment." },
               { step: "3", title: "Resume review", desc: "We review and rewrite your resume for your target role." },
               { step: "4", title: "Start applying", desc: "Receive your improved resume and start applying." },
@@ -668,20 +1208,20 @@ export default function ResumeServices() {
         </div>
       </section>
 
-      {/* ── ORDER FORM — MULTI STEP ──────────────────────── */}
+      {/* ── ORDER FORM — RESUME BUILDER ──────────────────── */}
       <section ref={formRef} className="bg-gray-50 border-b border-gray-200" id="order-form">
         <div className="mx-auto max-w-2xl px-6 py-20">
           <div className="mb-10">
             <p className="text-sm font-bold uppercase tracking-wide text-blue-600">For freshers &amp; 1–2 years of experience</p>
             <h2 className="mt-2 text-3xl font-bold text-gray-900">Start your order</h2>
             <p className="mt-2 text-[15px] text-gray-500">
-              A few quick steps, then pay ₹{PRICE} securely online to confirm your order.
+              Fill in your resume details below, then pay ₹{PRICE} securely online to confirm your order.
             </p>
           </div>
 
-          <div className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm sm:p-10">
+          <div className="rounded-2xl border border-gray-200 bg-white p-6 shadow-sm sm:p-8">
             {/* Stepper */}
-            <div className="mb-9 flex items-center justify-between">
+            <div className="mb-8 flex items-center justify-between">
               {STEP_LABELS.map((label, index) => {
                 const isActive = index === step;
                 const isComplete = index < step;
@@ -689,7 +1229,7 @@ export default function ResumeServices() {
                   <div key={label} className="flex flex-1 items-center">
                     <button
                       type="button"
-                      onClick={() => jumpToStep(index)}
+                      onClick={() => index < step && setStep(index)}
                       disabled={index > step}
                       className={`flex h-8 w-8 flex-shrink-0 items-center justify-center rounded-full border text-xs font-medium transition ${
                         isComplete
@@ -702,184 +1242,51 @@ export default function ResumeServices() {
                       {isComplete ? <CheckCircle className="h-4 w-4" /> : index + 1}
                     </button>
                     {index < STEP_LABELS.length - 1 && (
-                      <div
-                        className={`mx-1.5 h-px flex-1 ${index < step ? "bg-green-500" : "bg-gray-200"}`}
-                      />
+                      <div className={`mx-1.5 h-px flex-1 ${index < step ? "bg-green-500" : "bg-gray-200"}`} />
                     )}
                   </div>
                 );
               })}
             </div>
 
-            <p className="mb-7 text-sm font-medium text-blue-600">
-              Step {step + 1} of {STEP_LABELS.length} — {STEP_LABELS[step]}
-            </p>
-
-            {/* STEP 0: Personal details */}
+            {/* STEP 0: Resume builder */}
             {step === 0 && (
               <div className="space-y-5">
-                <div className="grid gap-5 sm:grid-cols-2">
-                  <div className="sm:col-span-2">
-                    <label className="mb-1.5 block text-sm font-medium text-gray-700">Full name *</label>
-                    <input
-                      type="text"
-                      name="name"
-                      required
-                      placeholder="Your full name"
-                      value={form.name}
-                      onChange={handleChange}
-                      autoComplete="name"
-                      className="w-full rounded-lg border border-gray-300 bg-white px-4 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    />
-                  </div>
+                <div className="flex items-center justify-between">
                   <div>
-                    <label className="mb-1.5 block text-sm font-medium text-gray-700">Mobile number *</label>
-                    <input
-                      type="tel"
-                      name="mobile"
-                      required
-                      inputMode="numeric"
-                      maxLength={10}
-                      placeholder="10-digit mobile"
-                      value={form.mobile}
-                      onChange={handleChange}
-                      autoComplete="tel"
-                      className="w-full rounded-lg border border-gray-300 bg-white px-4 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    />
+                    <h3 className="text-lg font-bold text-gray-900">Build your resume</h3>
+                    <p className="mt-1 text-xs text-gray-400">Fields marked * are required</p>
                   </div>
-                  <div>
-                    <label className="mb-1.5 block text-sm font-medium text-gray-700">Email address *</label>
-                    <input
-                      type="email"
-                      name="email"
-                      required
-                      placeholder="your@email.com"
-                      value={form.email}
-                      onChange={handleChange}
-                      autoComplete="email"
-                      className="w-full rounded-lg border border-gray-300 bg-white px-4 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    />
-                  </div>
-                </div>
-
-                <div className="flex justify-end pt-2">
                   <button
                     type="button"
-                    onClick={goNext}
-                    className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-7 py-3 text-sm font-semibold text-white transition hover:bg-blue-700"
+                    onClick={resetBuilder}
+                    className="inline-flex items-center gap-1.5 text-xs font-medium text-gray-500 hover:text-red-500"
                   >
-                    Continue
-                    <ArrowRight className="h-4 w-4" />
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    Reset
                   </button>
                 </div>
-              </div>
-            )}
 
-            {/* STEP 1: Career info */}
-            {step === 1 && (
-              <div className="space-y-5">
-                <div className="grid gap-5 sm:grid-cols-2">
-                  <div>
-                    <label className="mb-1.5 block text-sm font-medium text-gray-700">Experience level</label>
-                    <select
-                      name="experience"
-                      value={form.experience}
-                      onChange={handleChange}
-                      className="w-full rounded-lg border border-gray-300 bg-white px-4 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    >
-                      <option value="">Select experience</option>
-                      <option value="Fresher">Fresher (0 years)</option>
-                      <option value="0-1 years">0–1 years</option>
-                      <option value="1-2 years">1–2 years</option>
-                    </select>
-                  </div>
-                  <div>
-                    <label className="mb-1.5 block text-sm font-medium text-gray-700">Target job role *</label>
-                    <input
-                      type="text"
-                      name="targetRole"
-                      required
-                      placeholder="e.g. Software Engineer, HR Executive"
-                      value={form.targetRole}
-                      onChange={handleChange}
-                      className="w-full rounded-lg border border-gray-300 bg-white px-4 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                    />
-                  </div>
-                </div>
-
-                <div>
-                  <label className="mb-1.5 block text-sm font-medium text-gray-700">
-                    Any specific requirements or notes?
-                  </label>
-                  <textarea
-                    name="message"
-                    value={form.message}
-                    onChange={handleChange}
-                    rows={3}
-                    placeholder="e.g. I'm a fresher applying for my first job in marketing. Focus on internships and projects..."
-                    className="w-full resize-none rounded-lg border border-gray-300 bg-white px-4 py-2.5 text-sm focus:border-blue-500 focus:outline-none focus:ring-2 focus:ring-blue-500"
-                  />
-                </div>
-
-                <div className="flex items-center justify-between pt-2">
-                  <button
-                    type="button"
-                    onClick={goBack}
-                    className="inline-flex items-center gap-2 rounded-xl border border-gray-300 px-6 py-3 text-sm font-medium text-gray-700 transition hover:bg-gray-50"
-                  >
-                    <ArrowLeft className="h-4 w-4" />
-                    Back
-                  </button>
-                  <button
-                    type="button"
-                    onClick={goNext}
-                    className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-7 py-3 text-sm font-semibold text-white transition hover:bg-blue-700"
-                  >
-                    Continue
-                    <ArrowRight className="h-4 w-4" />
-                  </button>
-                </div>
-              </div>
-            )}
-
-            {/* STEP 2: Resume upload */}
-            {step === 2 && (
-              <div className="space-y-5">
-                <div>
-                  <label className="mb-2 block text-sm font-medium text-gray-700">
-                    Upload current resume
-                    <span className="font-normal text-gray-400">
-                      {" "}
-                      (optional — skip if you're a fresher with no resume yet)
-                    </span>
-                  </label>
-
+                {/* Quick start cards */}
+                <div className="grid gap-3 sm:grid-cols-2">
                   <div
                     role="button"
                     tabIndex={0}
-                    className={`cursor-pointer rounded-xl border-2 p-6 text-center transition ${
-                      file
-                        ? "border-green-400 bg-green-50"
-                        : "border-dashed border-gray-300 hover:border-blue-400 hover:bg-blue-50"
-                    }`}
                     onClick={() => fileRef.current?.click()}
                     onKeyDown={(e) => {
                       if (e.key === "Enter" || e.key === " ") fileRef.current?.click();
                     }}
+                    className={`cursor-pointer rounded-xl border-2 p-4 text-center transition ${
+                      file ? "border-green-400 bg-green-50" : "border-dashed border-gray-300 hover:border-blue-400 hover:bg-blue-50"
+                    }`}
                   >
-                    <input
-                      ref={fileRef}
-                      type="file"
-                      accept=".pdf,.doc,.docx"
-                      className="hidden"
-                      onChange={handleFileChange}
-                    />
+                    <input ref={fileRef} type="file" accept=".pdf,.doc,.docx" className="hidden" onChange={handleFileChange} />
                     {file ? (
-                      <div className="flex items-center justify-center gap-3">
-                        <FileText className="h-5 w-5 text-green-600" />
+                      <div className="flex items-center justify-center gap-2">
+                        <FileText className="h-5 w-5 flex-shrink-0 text-green-600" />
                         <div className="min-w-0 text-left">
-                          <p className="truncate text-sm font-medium text-green-700">{file.name}</p>
-                          <p className="text-xs text-green-500">{(file.size / 1024).toFixed(1)} KB</p>
+                          <p className="truncate text-xs font-medium text-green-700">{file.name}</p>
+                          <p className="text-[11px] text-green-500">Attached to your order</p>
                         </div>
                         <button
                           type="button"
@@ -887,7 +1294,7 @@ export default function ResumeServices() {
                             e.stopPropagation();
                             removeFile();
                           }}
-                          className="ml-2 text-red-500"
+                          className="ml-1 text-red-500"
                           aria-label="Remove resume"
                         >
                           <X className="h-4 w-4" />
@@ -895,37 +1302,378 @@ export default function ResumeServices() {
                       </div>
                     ) : (
                       <div>
-                        <Upload className="mx-auto mb-2 h-6 w-6 text-gray-400" />
-                        <p className="text-sm text-gray-500">Click to upload your current resume</p>
-                        <p className="mt-1 text-xs text-gray-400">PDF, DOC or DOCX · Max 5 MB</p>
+                        <Upload className="mx-auto mb-1.5 h-5 w-5 text-gray-400" />
+                        <p className="text-xs font-medium text-gray-600">Upload existing resume</p>
+                        <p className="mt-0.5 text-[11px] text-gray-400">Optional · PDF, DOC or DOCX</p>
                       </div>
                     )}
                   </div>
+
+                  <button
+                    type="button"
+                    onClick={() => setShowSamples(true)}
+                    className="rounded-xl border-2 border-dashed border-gray-300 p-4 text-center transition hover:border-blue-400 hover:bg-blue-50"
+                  >
+                    <Sparkles className="mx-auto mb-1.5 h-5 w-5 text-gray-400" />
+                    <p className="text-xs font-medium text-gray-600">Select sample resumes</p>
+                    <p className="mt-0.5 text-[11px] text-gray-400">Quick-fill a starting point</p>
+                  </button>
                 </div>
 
-                <div className="flex items-center justify-between pt-2">
-                  <button
-                    type="button"
-                    onClick={goBack}
-                    className="inline-flex items-center gap-2 rounded-xl border border-gray-300 px-6 py-3 text-sm font-medium text-gray-700 transition hover:bg-gray-50"
+                {showSamples && (
+                  <div className="rounded-xl border border-gray-200 bg-gray-50 p-4">
+                    <div className="mb-3 flex items-center justify-between">
+                      <p className="text-xs font-semibold text-gray-700">Pick a role closest to yours</p>
+                      <button type="button" onClick={() => setShowSamples(false)} className="text-gray-400 hover:text-gray-600">
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+                    <div className="grid gap-2 sm:grid-cols-2">
+                      {SAMPLES.map((sample) => (
+                        <button
+                          key={sample.label}
+                          type="button"
+                          onClick={() => applySample(sample)}
+                          className="rounded-lg border border-gray-200 bg-white px-3 py-2.5 text-left text-xs font-medium text-gray-700 hover:border-blue-400 hover:bg-blue-50"
+                        >
+                          {sample.label}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                {/* Personal details */}
+                <SectionShell
+                  title="Personal details"
+                  subtitle={builder.personal.name || "Not filled yet"}
+                  isOpen={openSection === "personal"}
+                  onToggle={() => toggleSection("personal")}
+                  isDone={!!(builder.personal.name && builder.personal.mobile && builder.personal.email && builder.personal.targetRole)}
+                >
+                  <div className="space-y-4">
+                    <Field label="Name" required>
+                      <input
+                        type="text"
+                        placeholder="Your full name"
+                        value={builder.personal.name}
+                        onChange={(e) => updatePersonal("name", e.target.value)}
+                        autoComplete="name"
+                        className={inputClass}
+                      />
+                    </Field>
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <Field label="Phone" required>
+                        <input
+                          type="tel"
+                          inputMode="numeric"
+                          maxLength={10}
+                          placeholder="10-digit mobile"
+                          value={builder.personal.mobile}
+                          onChange={(e) => updatePersonal("mobile", e.target.value)}
+                          autoComplete="tel"
+                          className={inputClass}
+                        />
+                      </Field>
+                      <Field label="Email">
+                        <input
+                          type="email"
+                          placeholder="your@email.com"
+                          value={builder.personal.email}
+                          onChange={(e) => updatePersonal("email", e.target.value)}
+                          autoComplete="email"
+                          className={inputClass}
+                        />
+                      </Field>
+                    </div>
+                    <div className="grid gap-4 sm:grid-cols-2">
+                      <Field label="Pincode">
+                        <input
+                          type="text"
+                          inputMode="numeric"
+                          maxLength={6}
+                          placeholder="6-digit pincode"
+                          value={builder.personal.pincode}
+                          onChange={(e) => updatePersonal("pincode", e.target.value)}
+                          className={inputClass}
+                        />
+                      </Field>
+                      <Field label="Job you want" required>
+                        <input
+                          type="text"
+                          placeholder="e.g. Accountant, Software Engineer"
+                          value={builder.personal.targetRole}
+                          onChange={(e) => updatePersonal("targetRole", e.target.value)}
+                          className={inputClass}
+                        />
+                      </Field>
+                    </div>
+
+                    <button
+                      type="button"
+                      onClick={() => setShowLinks((s) => !s)}
+                      className="flex items-center gap-1.5 text-xs font-semibold text-blue-600"
+                    >
+                      Add links (optional)
+                      <ChevronDown className={`h-3.5 w-3.5 transition-transform ${showLinks ? "rotate-180" : ""}`} />
+                    </button>
+                    {showLinks && (
+                      <div className="grid gap-4 sm:grid-cols-2">
+                        <Field label="LinkedIn profile">
+                          <input
+                            type="text"
+                            placeholder="https://linkedin.com/in/..."
+                            value={builder.personal.linkedin}
+                            onChange={(e) => updatePersonal("linkedin", e.target.value)}
+                            className={inputClass}
+                          />
+                        </Field>
+                        <Field label="Portfolio / other link">
+                          <input
+                            type="text"
+                            placeholder="https://..."
+                            value={builder.personal.otherLink}
+                            onChange={(e) => updatePersonal("otherLink", e.target.value)}
+                            className={inputClass}
+                          />
+                        </Field>
+                      </div>
+                    )}
+                  </div>
+                </SectionShell>
+
+                {/* Experience */}
+                <SectionShell
+                  title="Experience"
+                  subtitle={`${builder.experience.filter((e) => !isBlankEntry(e)).length} added`}
+                  isOpen={openSection === "experience"}
+                  onToggle={() => toggleSection("experience")}
+                  isDone={builder.experience.some((e) => !isBlankEntry(e))}
+                >
+                  <div className="space-y-4">
+                    {builder.experience.map((job, index) => (
+                      <EntryCard key={index} title={`Job ${index + 1}`} onRemove={() => removeArrayItem("experience", index)}>
+                        <Field label="Company" required>
+                          <input
+                            type="text"
+                            placeholder="Company name"
+                            value={job.company}
+                            onChange={(e) => updateArrayItem("experience", index, { company: e.target.value })}
+                            className={inputClass}
+                          />
+                        </Field>
+                        <Field label="Role">
+                          <input
+                            type="text"
+                            placeholder="e.g. Sales Executive"
+                            value={job.role}
+                            onChange={(e) => updateArrayItem("experience", index, { role: e.target.value })}
+                            className={inputClass}
+                          />
+                        </Field>
+                        <div className="grid grid-cols-2 gap-3">
+                          <Field label="Start month" required>
+                            <select
+                              value={job.startMonth}
+                              onChange={(e) => updateArrayItem("experience", index, { startMonth: e.target.value })}
+                              className={inputClass}
+                            >
+                              <option value="">Month</option>
+                              {MONTHS.map((m) => <option key={m} value={m}>{m}</option>)}
+                            </select>
+                          </Field>
+                          <Field label="Start year" required>
+                            <select
+                              value={job.startYear}
+                              onChange={(e) => updateArrayItem("experience", index, { startYear: e.target.value })}
+                              className={inputClass}
+                            >
+                              <option value="">Year</option>
+                              {YEARS.map((y) => <option key={y} value={y}>{y}</option>)}
+                            </select>
+                          </Field>
+                        </div>
+
+                        <label className="flex items-center gap-2 text-xs font-medium text-gray-600">
+                          <input
+                            type="checkbox"
+                            checked={job.present}
+                            onChange={(e) => updateArrayItem("experience", index, { present: e.target.checked })}
+                            className="h-4 w-4 rounded border-gray-300 text-blue-600 focus:ring-blue-500"
+                          />
+                          I currently work here
+                        </label>
+
+                        {!job.present && (
+                          <div className="grid grid-cols-2 gap-3">
+                            <Field label="End month" required>
+                              <select
+                                value={job.endMonth}
+                                onChange={(e) => updateArrayItem("experience", index, { endMonth: e.target.value })}
+                                className={inputClass}
+                              >
+                                <option value="">Month</option>
+                                {MONTHS.map((m) => <option key={m} value={m}>{m}</option>)}
+                              </select>
+                            </Field>
+                            <Field label="End year" required>
+                              <select
+                                value={job.endYear}
+                                onChange={(e) => updateArrayItem("experience", index, { endYear: e.target.value })}
+                                className={inputClass}
+                              >
+                                <option value="">Year</option>
+                                {YEARS.map((y) => <option key={y} value={y}>{y}</option>)}
+                              </select>
+                            </Field>
+                          </div>
+                        )}
+
+                        <Field label="What did you do here?">
+                          <textarea
+                            rows={3}
+                            placeholder="Don't know what to write? Leave this blank — we'll describe the usual work for this role."
+                            value={job.description}
+                            onChange={(e) => updateArrayItem("experience", index, { description: e.target.value })}
+                            className={`${inputClass} resize-none`}
+                          />
+                          <p className="mt-1 text-[11px] text-gray-400">
+                            Don't know what to write? Leave this blank — we'll describe the usual work for this role.
+                          </p>
+                        </Field>
+                      </EntryCard>
+                    ))}
+                    <AddButton label="+ Add another job" onClick={() => addArrayItem("experience")} />
+                  </div>
+                </SectionShell>
+
+                {/* Education */}
+                <SectionShell
+                  title="Education"
+                  subtitle={`${builder.education.filter((e) => !isBlankEntry(e)).length} added`}
+                  isOpen={openSection === "education"}
+                  onToggle={() => toggleSection("education")}
+                  isDone={builder.education.some((e) => !isBlankEntry(e))}
+                >
+                  <div className="space-y-4">
+                    {builder.education.map((edu, index) => (
+                      <EntryCard key={index} title={`Education ${index + 1}`} onRemove={() => removeArrayItem("education", index)}>
+                        <Field label="Qualification" required>
+                          <select
+                            value={edu.qualification}
+                            onChange={(e) => updateArrayItem("education", index, { qualification: e.target.value })}
+                            className={inputClass}
+                          >
+                            <option value="">Select qualification</option>
+                            {QUALIFICATIONS.map((q) => <option key={q} value={q}>{q}</option>)}
+                          </select>
+                        </Field>
+                        <Field label="College or school" required>
+                          <input
+                            type="text"
+                            placeholder="Institution name"
+                            value={edu.institution}
+                            onChange={(e) => updateArrayItem("education", index, { institution: e.target.value })}
+                            className={inputClass}
+                          />
+                        </Field>
+                        <div className="grid grid-cols-2 gap-3">
+                          <Field label="Year" required>
+                            <select
+                              value={edu.year}
+                              onChange={(e) => updateArrayItem("education", index, { year: e.target.value })}
+                              className={inputClass}
+                            >
+                              <option value="">Select year</option>
+                              {YEARS.map((y) => <option key={y} value={y}>{y}</option>)}
+                            </select>
+                          </Field>
+                          <Field label="Marks (%, CGPA)">
+                            <input
+                              type="text"
+                              placeholder="e.g. 72% or 7.8 CGPA"
+                              value={edu.marks}
+                              onChange={(e) => updateArrayItem("education", index, { marks: e.target.value })}
+                              className={inputClass}
+                            />
+                          </Field>
+                        </div>
+                      </EntryCard>
+                    ))}
+                    <AddButton label="+ Add another qualification" onClick={() => addArrayItem("education")} />
+                  </div>
+                </SectionShell>
+
+                {/* Skills */}
+                <SectionShell
+                  title="Skills"
+                  subtitle={builder.skills ? `${builder.skills.split(",").filter((s) => s.trim()).length} added` : "Not filled yet"}
+                  isOpen={openSection === "skills"}
+                  onToggle={() => toggleSection("skills")}
+                  isDone={!!builder.skills.trim()}
+                >
+                  <Field label="Your key skills">
+                    <input
+                      type="text"
+                      placeholder="e.g. Tally, GST filing, MS Excel"
+                      value={builder.skills}
+                      onChange={(e) => updateTextField("skills", e.target.value)}
+                      className={inputClass}
+                    />
+                    <p className="mt-1 text-[11px] text-gray-400">Separate skills with a comma.</p>
+                  </Field>
+                </SectionShell>
+
+                {/* Active optional extras */}
+                {activeExtras.map((key) => (
+                  <SectionShell
+                    key={key}
+                    title={EXTRA_LABELS[key]}
+                    isOpen={openSection === key}
+                    onToggle={() => toggleSection(key)}
+                    onRemove={() => deactivateExtra(key)}
+                    isDone
                   >
-                    <ArrowLeft className="h-4 w-4" />
-                    Back
-                  </button>
+                    {(Object.keys(LIST_EXTRAS) as ListExtraKey[]).includes(key as ListExtraKey)
+                      ? renderListExtra(key as ListExtraKey)
+                      : renderTextExtra(key as TextExtraKey)}
+                  </SectionShell>
+                ))}
+
+                {/* Pills for inactive extras */}
+                {inactiveExtras.length > 0 && (
+                  <div>
+                    <p className="mb-2 text-xs font-semibold text-gray-500">Add more to your resume (optional)</p>
+                    <div className="flex flex-wrap gap-2">
+                      {inactiveExtras.map((key) => (
+                        <button
+                          key={key}
+                          type="button"
+                          onClick={() => activateExtra(key)}
+                          className="rounded-full border border-gray-300 px-3.5 py-1.5 text-xs font-medium text-gray-600 transition hover:border-blue-400 hover:bg-blue-50 hover:text-blue-600"
+                        >
+                          + {EXTRA_LABELS[key]}
+                        </button>
+                      ))}
+                    </div>
+                  </div>
+                )}
+
+                <div className="flex justify-end pt-2">
                   <button
                     type="button"
-                    onClick={goNext}
+                    onClick={handleMakeResume}
                     className="inline-flex items-center gap-2 rounded-xl bg-blue-600 px-7 py-3 text-sm font-semibold text-white transition hover:bg-blue-700"
                   >
-                    Continue
+                    Make my resume
                     <ArrowRight className="h-4 w-4" />
                   </button>
                 </div>
               </div>
             )}
 
-            {/* STEP 3: Review + Pay */}
-            {step === 3 && (
+            {/* STEP 1: Review + Pay */}
+            {step === 1 && (
               <div className="space-y-5">
                 <div className="rounded-xl bg-gradient-to-br from-indigo-700 via-blue-700 to-sky-600 p-5 text-white">
                   <div className="flex items-center justify-between">
@@ -938,14 +1686,7 @@ export default function ResumeServices() {
                 </div>
 
                 <div className="space-y-2.5 rounded-xl border border-gray-200 p-5 text-sm">
-                  {[
-                    ["Name", form.name || "—"],
-                    ["Email", form.email || "—"],
-                    ["Mobile", form.mobile || "—"],
-                    ["Experience", form.experience || "Not specified"],
-                    ["Target role", form.targetRole || "—"],
-                    ["Resume uploaded", file ? file.name : "Not uploaded"],
-                  ].map(([label, value]) => (
+                  {reviewSummary.map(([label, value]) => (
                     <div key={label} className="flex justify-between gap-4">
                       <span className="text-gray-500">{label}</span>
                       <span className="truncate text-right font-medium text-gray-900">{value}</span>
@@ -956,7 +1697,7 @@ export default function ResumeServices() {
                 <div className="flex items-center justify-between pt-2">
                   <button
                     type="button"
-                    onClick={goBack}
+                    onClick={goBackToBuilder}
                     disabled={submitting}
                     className="inline-flex items-center gap-2 rounded-xl border border-gray-300 px-6 py-3 text-sm font-medium text-gray-700 transition hover:bg-gray-50 disabled:cursor-not-allowed disabled:opacity-50"
                   >
