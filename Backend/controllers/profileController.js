@@ -3,7 +3,7 @@ import User from "../models/User.js";
 import mongoose from "mongoose";
 import { extractResumeText } from "../utils/pdf.js";
 import { parseResumeWithAI } from "../utils/aiParser.js";
-import { uploadResumeToCloudinary } from "../utils/cloudinaryUpload.js";
+import { uploadResumeToCloudinary } from "../utils/cloudinaryUpload-old.js";
 import cloudinary from "../config/cloudinary.js";
 import {
   normalizeEmail,
