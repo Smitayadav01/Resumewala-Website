@@ -2,17 +2,138 @@ import Application from "../models/Application.js";
 import CandidateModel from "../models/CandidateModel.js";
 import Job from "../models/job.js";
 import Employer from "../models/Employer.js";
+import ProfileModel from "../models/Profile.js";
+import UserModel from "../models/User.js";
 import { sendEmail } from "../utils/sendEmail.js";
+import {
+  jobAppliedAdminTemplate,
+  jobAppliedUserTemplate,
+} from "../utils/emailTemplates.js";
 
-// ─── Candidate applies (Phase 2) ──────────────────────────────
+/**
+ * Statuses that mean "this job is live and open to applications".
+ *
+ * The admin panel writes "Active"; the employer flow writes "approved".
+ * Both are in the database (212 vs 10 rows), so both must pass. "Draft"
+ * and "pending" are deliberately absent and still rejected.
+ */
+export const LIVE_STATUSES = ["approved", "Active", "active"];
+
+/**
+ * Email failures must never fail an application that is already saved.
+ *
+ * sendEmail used to be awaited bare: an SMTP hiccup threw AFTER the
+ * Application row was written, so the candidate got "Server error",
+ * retried, and was told "You have already applied."
+ */
+const sendEmailSafely = async (payload, label) => {
+  try {
+    await sendEmail(payload);
+  } catch (err) {
+    console.error(`⚠️  ${label} email failed (application was still saved):`, err.message);
+  }
+};
+
+// ─── Candidate applies ────────────────────────────────────────
 export const applyForJob = async (req, res) => {
   try {
     const job = await Job.findById(req.params.jobId).populate("employer");
-    if (!job || job.status !== "approved" || !job.isAdminApproved) {
+
+    if (!job || !LIVE_STATUSES.includes(job.status) || !job.isAdminApproved) {
       return res.status(404).json({ message: "Job not found or not available." });
     }
+
+    // authMiddleware may expose either shape depending on how it builds req.user.
+    const userId = req.user._id || req.user.id;
+
+    /**
+     * ─── PHASE 1 BRANCH: admin-posted jobs ──────────────────────
+     *
+     * Admin jobs have employer: null and postedBy: "admin". Two things
+     * used to go wrong here:
+     *
+     *   1. `employer: job.employer._id` threw a TypeError on null, so the
+     *      candidate saw "Server error" with nothing in the response to
+     *      explain it.
+     *   2. Even if it had not thrown, Application.employer is what both
+     *      the employer Applicant Panel and adminGetAllApplications filter
+     *      on — so the row would have been invisible everywhere, which is
+     *      worse than a visible error.
+     *
+     * Admin jobs belong in CandidateModel, which is what the admin
+     * Candidates panel reads. Jobs.tsx branches on job.source and admin
+     * jobs have source: undefined, so they arrive at this endpoint by
+     * mistake; handling them here means a wrong branch in the frontend
+     * cannot silently drop an application.
+     */
+    if (!job.employer) {
+      const existing = await CandidateModel.findOne({ jobId: job._id, userId });
+      if (existing) {
+        return res.status(400).json({ message: "You have already applied." });
+      }
+
+      // mergedInto:null skips guest rows absorbed into this account.
+      const profile = await ProfileModel.findOne({ userId, mergedInto: null });
+      if (!profile) {
+        return res.status(400).json({
+          message: "Please complete your profile before applying.",
+        });
+      }
+
+      const candidate = await CandidateModel.create({
+        jobId: job._id,
+        userId,
+        personalInfo: profile.personal || {},
+        experiences: profile.experience || [],
+        education: profile.education || [],
+        skills: profile.skills || [],
+        resumeUrl: profile.resume?.url || null,
+      });
+
+      await Job.findByIdAndUpdate(job._id, {
+        $inc: { applicantsCount: 1, applicationsCount: 1 },
+      });
+
+      const user = await UserModel.findById(userId);
+      // Admin jobs are stored with company sometimes unset; fall back so
+      // the subject line cannot read "... at undefined".
+      const companyName = job.company || job.companyName || "Resumewala";
+
+      if (user?.email) {
+        await sendEmailSafely(
+          {
+            to: user.email,
+            subject: `✅ Application Submitted - ${job.title} at ${companyName}`,
+            html: jobAppliedUserTemplate(user.fullName, job.title, companyName),
+          },
+          "candidate"
+        );
+      }
+      if (process.env.ADMIN_EMAIL) {
+        await sendEmailSafely(
+          {
+            to: process.env.ADMIN_EMAIL,
+            subject: `📋 New Application - ${job.title} at ${companyName}`,
+            html: jobAppliedAdminTemplate(
+              user?.fullName,
+              user?.email,
+              job.title,
+              companyName
+            ),
+          },
+          "admin"
+        );
+      }
+
+      return res.status(201).json({
+        message: "Applied successfully.",
+        application: candidate,
+      });
+    }
+
+    // ─── PHASE 2 BRANCH: employer-posted jobs ───────────────────
     const alreadyApplied = await Application.findOne({
-      job: job._id, candidate: req.user._id,
+      job: job._id, candidate: userId,
     });
     if (alreadyApplied) {
       return res.status(400).json({ message: "You have already applied." });
@@ -20,7 +141,7 @@ export const applyForJob = async (req, res) => {
     const application = await Application.create({
       job: job._id,
       employer: job.employer._id,
-      candidate: req.user._id,
+      candidate: userId,
       candidateName: req.user.fullName || req.body.candidateName || "",
       candidateEmail: req.user.email || req.body.candidateEmail || "",
       candidatePhone: req.body.candidatePhone || String(req.user.mobileNumber || ""),
@@ -34,11 +155,14 @@ export const applyForJob = async (req, res) => {
       $inc: { applicantsCount: 1, applicationsCount: 1 },
     });
     if (job.employer?.email) {
-      await sendEmail({
-        to: job.employer.email,
-        subject: `New Application for "${job.title}"`,
-        html: `<h2>New Application</h2><p>${application.candidateName} applied for ${job.title}.</p>`,
-      });
+      await sendEmailSafely(
+        {
+          to: job.employer.email,
+          subject: `New Application for "${job.title}"`,
+          html: `<h2>New Application</h2><p>${application.candidateName} applied for ${job.title}.</p>`,
+        },
+        "employer"
+      );
     }
     res.status(201).json({ message: "Applied successfully.", application });
   } catch (err) {
@@ -250,8 +374,10 @@ export const getDashboardStats = async (req, res) => {
       .select("title applicantsCount applicationsCount status isAdminApproved postedBy")
       .lean();
 
+    // Same "Active" vs "approved" split as the apply gate — counting only
+    // "approved" showed employers 0 active jobs while their listings were live.
     const totalActiveJobs = jobs.filter(
-      (j) => j.status === "approved" && j.isAdminApproved
+      (j) => LIVE_STATUSES.includes(j.status) && j.isAdminApproved
     ).length;
     const totalApplications = jobs.reduce(
       (sum, j) => sum + (j.applicantsCount || 0), 0
