@@ -12,7 +12,9 @@ import {
   getPublicJobs,
 } from "../controllers/jobController.js";
 import authMiddleware from "../middlewares/authMiddleware.js";
+import { applyForJob } from "../controllers/applicationController.js";
 import CandidateModel from "../models/CandidateModel.js";
+import Application from "../models/Application.js";
 import Job from "../models/job.js";
 import ProfileModel from "../models/Profile.js";
 import { sendEmail } from "../utils/sendEmail.js";
@@ -59,7 +61,18 @@ router.post(
         });
       }
 
-      const profile = await ProfileModel.findOne({ userId });
+      // mergedInto:null skips guest rows that were absorbed into this
+      // account, so we always read the live profile.
+      const profile = await ProfileModel.findOne({ userId, mergedInto: null });
+
+      // Without this guard, profile.personal below throws a TypeError and
+      // the candidate sees "Server error while applying" with no clue why.
+      if (!profile) {
+        return res.status(400).json({
+          success: false,
+          message: "Please complete your profile before applying.",
+        });
+      }
 
       const job = await Job.findById(jobId);
       if (!job) {
@@ -125,9 +138,27 @@ router.post(
 router.get("/applied", authMiddleware, async (req, res) => {
   try {
     const userId = req.user.id;
-    const applications = await CandidateModel.find({ userId }).select("jobId");
-    const jobIds = applications.map((app) => app.jobId.toString());
-    res.status(200).json({ success: true, jobIds });
+
+    /**
+     * Read BOTH application models.
+     *
+     * Phase-1 (admin) applications are CandidateModel rows; Phase-2
+     * (employer) applications are Application rows. This endpoint only
+     * queried the first, so after applying to an employer job the button
+     * reset to "Apply Now" on reload — and the second attempt then failed
+     * with "You have already applied."
+     */
+    const [phase1, phase2] = await Promise.all([
+      CandidateModel.find({ userId }).select("jobId").lean(),
+      Application.find({ candidate: userId }).select("job").lean(),
+    ]);
+
+    const jobIds = [
+      ...phase1.map((app) => String(app.jobId)),
+      ...phase2.map((app) => String(app.job)),
+    ].filter(Boolean);
+
+    res.status(200).json({ success: true, jobIds: [...new Set(jobIds)] });
   } catch (error) {
     console.error("Fetch applied jobs error:", error);
     res.status(500).json({ success: false, message: "Failed to fetch applied jobs" });
@@ -142,6 +173,24 @@ router.delete("/:id", deleteJob);
 
 // Public job listing for candidates browsing
 router.get("/public", getPublicJobs);
+
+/**
+ * ✅ PHASE 2 APPLY — THE MISSING ROUTE
+ *
+ * Jobs.tsx branches on job.source: admin-posted jobs ("phase1") post form
+ * data to /apply above, while employer-posted jobs ("phase2") post JSON
+ * here with the job id in the path. Nothing handled that shape, so
+ * applying to an employer job returned a bare 404 while admin jobs worked
+ * — which is why it failed on some listings only.
+ *
+ * applyForJob already existed in applicationController.js and reads
+ * req.params.jobId, so only this registration was missing. It writes an
+ * Application record, which is what feeds the employer's Applicant Panel.
+ *
+ * Two segments, so it cannot shadow (or be shadowed by) the one-segment
+ * "/apply" and "/public" routes.
+ */
+router.post("/:jobId/apply", authMiddleware, applyForJob);
 
 // Employer-specific job routes (protected)
 router.get("/employer/myjobs", protectEmployer, getMyJobs);
