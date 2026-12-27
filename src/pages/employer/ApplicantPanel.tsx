@@ -100,9 +100,29 @@ export default function ApplicantPanel() {
         fullUrl = `${API_URL}${resumeUrl.startsWith("/") ? "" : "/"}${resumeUrl}`;
       }
 
-      console.log("Fetching resume from:", fullUrl);
+      /**
+       * The resume proxy is employer-authenticated now — it used to be
+       * public, which meant anyone who guessed a filename could read a
+       * candidate's resume. Send the employer token so this keeps working.
+       *
+       * Only our own API needs the header; a Cloudinary URL is already
+       * signed and must not receive it.
+       */
+      const isOwnApi = fullUrl.startsWith(API_URL);
+      const token = localStorage.getItem("employerToken");
 
-      const res = await fetch(fullUrl);
+      const res = await fetch(fullUrl, {
+        headers:
+          isOwnApi && token ? { Authorization: `Bearer ${token}` } : undefined,
+      });
+
+      if (res.status === 401 || res.status === 403) {
+        throw new Error(
+          res.status === 401
+            ? "Your session expired — please sign in again."
+            : "You don't have access to this resume."
+        );
+      }
       if (!res.ok) throw new Error(`HTTP ${res.status}`);
 
       const blob = await res.blob();

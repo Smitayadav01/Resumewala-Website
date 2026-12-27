@@ -57,6 +57,10 @@ interface Candidate {
   userId: string;
   createdAt?: string;
   isIncomplete?: boolean;
+  /** true when the resume was uploaded without logging in */
+  isGuest?: boolean;
+  hasResume?: boolean;
+  resumeFileName?: string;
 }
 
 interface Employer {
@@ -115,8 +119,23 @@ const EMPTY_RESUME_STATS: ResumeStats = {
   breakdown: { created: 0, pending: 0, paid: 0, failed: 0, cancelled: 0 },
 };
 
+/** A registered account. Distinct from Candidate, which is a Profile. */
+interface AppUser {
+  _id: string;
+  fullName: string;
+  email: string;
+  mobileNumber: string;
+  role?: string;
+  isVerified?: boolean;
+  createdAt?: string;
+  /** From Profile.personal — empty for users who never completed a profile. */
+  location?: string;
+  hasProfile?: boolean;
+  hasResume?: boolean;
+}
+
 type TabKey =
-  | 'dashboard' | 'jobs' | 'pendingJobs' | 'candidates'
+  | 'dashboard' | 'jobs' | 'pendingJobs' | 'users' | 'candidates'
   | 'employers' | 'payments' | 'applications' | 'resumeOrders';
 
 // ─── Small shared UI primitives ────────────────────────────────
@@ -723,7 +742,7 @@ export default function Admin() {
   const [candidateSearch, setCandidateSearch] = useState('');
   const [candidateSkillFilter, setCandidateSkillFilter] = useState('all');
   const [candidateCompletenessFilter, setCandidateCompletenessFilter] =
-  useState<'all' | 'complete' | 'incomplete'>('all');
+  useState<'all' | 'complete' | 'incomplete' | 'guest' | 'registered'>('all');
   const [candidateSort, setCandidateSort] = useState<'newest' | 'oldest' | 'name'>('newest');
 
   // Employers
@@ -759,6 +778,84 @@ export default function Admin() {
   const [resumePaymentFilter, setResumePaymentFilter] = useState('');
   // Authoritative, server-computed, PAID-ONLY totals.
   const [resumeStats, setResumeStats] = useState<ResumeStats>(EMPTY_RESUME_STATS);
+
+  /**
+   * Registered user accounts. Counted on the server, because the admin
+   * panel never loads the full user list — and a count derived from a
+   * page of rows would be wrong anyway.
+   */
+  const [userStats, setUserStats] = useState({
+    total: 0,
+    verified: 0,
+    unverified: 0,
+    newThisWeek: 0,
+  });
+
+  const USERS_PER_PAGE = 100;
+
+  const [users, setUsers] = useState<AppUser[]>([]);
+  const [loadingUsers, setLoadingUsers] = useState(false);
+  const [userSearch, setUserSearch] = useState('');
+  const [userFilter, setUserFilter] = useState<'all' | 'verified' | 'unverified'>('all');
+  const [userTotal, setUserTotal] = useState(0);
+  const [userPage, setUserPage] = useState(1);
+  const [userPages, setUserPages] = useState(1);
+
+  /**
+   * Paginated server-side. Loading all 800+ accounts in one response would
+   * work today and get slower every month, so the page size is fixed and
+   * the server does the slicing.
+   */
+  const fetchUsers = async () => {
+    try {
+      setLoadingUsers(true);
+      const params = new URLSearchParams();
+      if (userSearch) params.set('search', userSearch);
+      if (userFilter !== 'all') params.set('status', userFilter);
+      params.set('page', String(userPage));
+      params.set('limit', String(USERS_PER_PAGE));
+
+      const res = await authFetch(`/api/admin/users?${params.toString()}`);
+      const data = await res.json();
+      if (!res.ok) throw new Error(data.message || 'Failed');
+      setUsers(data.users || []);
+      setUserTotal(data.total ?? (data.users || []).length);
+      setUserPages(data.pages || 1);
+    } catch (err: any) {
+      toast.error(err.message);
+    } finally {
+      setLoadingUsers(false);
+    }
+  };
+
+  // Changing the search or filter must go back to page 1 — otherwise you can
+  // land on "page 5 of 2" and see an empty table.
+  const changeUserSearch = (value: string) => {
+    setUserSearch(value);
+    setUserPage(1);
+  };
+
+  const changeUserFilter = (value: 'all' | 'verified' | 'unverified') => {
+    setUserFilter(value);
+    setUserPage(1);
+  };
+
+  const fetchUserStats = async () => {
+    try {
+      const res = await authFetch('/api/admin/user-stats');
+      const data = await res.json();
+      if (res.ok && data?.success !== false) {
+        setUserStats({
+          total: data.total ?? 0,
+          verified: data.verified ?? 0,
+          unverified: data.unverified ?? 0,
+          newThisWeek: data.newThisWeek ?? 0,
+        });
+      }
+    } catch {
+      /* non-critical — the card just stays at 0 */
+    }
+  };
   // Every payment row, unfiltered — used for totals so the active filter
   // on the Payments tab can never change what Revenue says.
   const [allPayments, setAllPayments] = useState<UnifiedPayment[]>([]);
@@ -844,6 +941,14 @@ export default function Admin() {
     if (activeTab === 'resumeOrders') fetchResumeOrders();
   }, [activeTab, resumeOrderFilter, resumePaymentFilter]);
 
+  useEffect(() => {
+    if (activeTab === 'users') fetchUsers();
+  }, [activeTab, userFilter, userSearch, userPage]);
+
+  useEffect(() => {
+    if (activeTab === 'users') fetchUserStats();
+  }, [activeTab]);
+
   // ── Fetch Functions ──────────────────────────────────────────
   const fetchJobs = async () => {
     try {
@@ -864,9 +969,14 @@ export default function Admin() {
       userId: p.userId,
       fullName: p.personal?.fullName || '',
       email: p.personal?.email || '',
-      mobile: p.personal?.mobileNumbers || '',
+      // The backend now resolves this through Profile → User → parsed resume,
+      // so it is no longer blank for most candidates.
+      mobile: p.mobile || p.personal?.mobile || p.personal?.mobileNumbers || '',
       skills: p.skills || [],
-      resumeUrl: p.resumeUrl || '#',
+      resumeUrl: p.resume?.url || p.resumeUrl || '#',
+      hasResume: p.hasResume ?? !!p.resume?.url,
+      resumeFileName: p.resumeFileName || p.resume?.fileName || '',
+      isGuest: p.isGuest ?? !p.userId,
       createdAt: p.createdAt,
       isIncomplete: p.isIncomplete ?? (!p.personal?.fullName || !p.personal?.email),
     })));
@@ -961,6 +1071,7 @@ const fetchPaymentTotals = async () => {
       fetchPendingJobs();
       fetchPaymentTotals();
       fetchResumeStats();
+      fetchUserStats();
     }
   }, [activeTab]);
 
@@ -1207,6 +1318,10 @@ const fetchPaymentTotals = async () => {
     list = list.filter((c) => !c.isIncomplete);
   } else if (candidateCompletenessFilter === 'incomplete') {
     list = list.filter((c) => c.isIncomplete);
+  } else if (candidateCompletenessFilter === 'guest') {
+    list = list.filter((c) => c.isGuest);
+  } else if (candidateCompletenessFilter === 'registered') {
+    list = list.filter((c) => !c.isGuest);
   }
   list.sort((a, b) => {
     if (candidateSort === 'name') return a.fullName.localeCompare(b.fullName);
@@ -1279,7 +1394,8 @@ const fetchPaymentTotals = async () => {
     { key: 'dashboard', label: 'Dashboard', icon: <LayoutDashboard className="h-4 w-4" /> },
     { key: 'jobs', label: 'All Jobs', icon: <Briefcase className="h-4 w-4" /> },
     { key: 'pendingJobs', label: 'Approvals', icon: <CheckCircle className="h-4 w-4" />, badge: pendingJobs.length },
-    { key: 'candidates', label: 'Candidates', icon: <Users className="h-4 w-4" /> },
+    { key: 'users', label: 'Users', icon: <Users className="h-4 w-4" /> },
+    { key: 'candidates', label: 'Candidates', icon: <FileText className="h-4 w-4" /> },
     { key: 'employers', label: 'Employers', icon: <Building2 className="h-4 w-4" /> },
     { key: 'payments', label: 'Payments', icon: <CreditCard className="h-4 w-4" /> },
     { key: 'applications', label: 'Applications', icon: <FileText className="h-4 w-4" /> },
@@ -1290,7 +1406,8 @@ const fetchPaymentTotals = async () => {
     dashboard: { title: 'Dashboard', subtitle: 'Overview of jobs, candidates, employers and revenue' },
     jobs: { title: 'All Jobs', subtitle: `${jobs.length} listings across the platform` },
     pendingJobs: { title: 'Pending Approvals', subtitle: 'Review employer-submitted jobs before they go live' },
-    candidates: { title: 'Candidates', subtitle: `${candidates.length} registered candidates` },
+    users: { title: 'Users', subtitle: `${userStats.total} registered accounts` },
+    candidates: { title: 'Candidates', subtitle: `${candidates.length} people who uploaded a resume` },
     employers: { title: 'Employers', subtitle: `${employers.length} employer accounts` },
     payments: { title: 'Payments', subtitle: `${payments.length} transactions recorded` },
     applications: { title: 'Applications', subtitle: `${appTotal} candidate applications` },
@@ -1358,13 +1475,23 @@ const fetchPaymentTotals = async () => {
           {/* ── DASHBOARD ─────────────────────────────────────── */}
           {activeTab === 'dashboard' && (
             <div className="space-y-6">
-              <div className="grid grid-cols-2 lg:grid-cols-5 gap-3">
+              <div className="grid grid-cols-2 md:grid-cols-3 lg:grid-cols-6 gap-3">
+                <StatCard label="Total users" value={userStats.total} icon={<Users className="h-4 w-4" />} accent="#DB2777" />
                 <StatCard label="Total jobs" value={jobs.length} icon={<Briefcase className="h-4 w-4" />} accent="#4F46E5" />
                 <StatCard label="Pending approvals" value={pendingJobs.length} icon={<CheckCircle className="h-4 w-4" />} accent="#D97706" />
-                <StatCard label="Candidates" value={candidates.length} icon={<Users className="h-4 w-4" />} accent="#0EA5E9" />
+                <StatCard label="Candidates" value={candidates.length} icon={<FileText className="h-4 w-4" />} accent="#0EA5E9" />
                 <StatCard label="Employers" value={employers.length || '—'} icon={<Building2 className="h-4 w-4" />} accent="#7C3AED" />
                 <StatCard label="Revenue" value={`₹${paymentStats.revenue.toLocaleString('en-IN')}`} icon={<IndianRupee className="h-4 w-4" />} accent="#16A34A" />
               </div>
+
+              <p className="text-xs text-slate-400 -mt-3">
+                <strong className="text-slate-500">{userStats.total}</strong> registered accounts
+                {' '}({userStats.verified} verified, {userStats.unverified} unverified
+                {userStats.newThisWeek > 0 && `, ${userStats.newThisWeek} new this week`}).
+                {' '}<strong className="text-slate-500">{candidates.length}</strong> candidates have
+                uploaded a resume — these are different numbers, since people can sign up without
+                uploading, and guests can upload without signing up.
+              </p>
 
               <div className="grid md:grid-cols-2 gap-4">
                 <div className="bg-white border border-slate-200 rounded-xl p-5">
@@ -1535,17 +1662,155 @@ const fetchPaymentTotals = async () => {
             </div>
           )}
 
+          {/* ── USERS TAB ────────────────────────────────────── */}
+          {activeTab === 'users' && (
+            <div>
+              <div className="grid grid-cols-2 md:grid-cols-4 gap-3 mb-6">
+                <StatCard label="Total users" value={userStats.total} icon={<Users className="h-4 w-4" />} accent="#DB2777" />
+                <StatCard label="Verified" value={userStats.verified} icon={<ShieldCheck className="h-4 w-4" />} accent="#16A34A" />
+                <StatCard label="Unverified" value={userStats.unverified} icon={<XCircle className="h-4 w-4" />} accent="#D97706" />
+                <StatCard label="New this week" value={userStats.newThisWeek} icon={<Calendar className="h-4 w-4" />} accent="#4F46E5" />
+              </div>
+
+              <p className="text-xs text-slate-400 mb-5">
+                Every registered account, including people who signed up but never uploaded a
+                resume. The Candidates tab lists resume uploads instead, so these two counts
+                differ by design.
+              </p>
+
+              <SectionHeader
+                title="Registered accounts"
+                subtitle={
+                  userTotal === 0
+                    ? 'No accounts'
+                    : `Showing ${(userPage - 1) * USERS_PER_PAGE + 1}–${Math.min(userPage * USERS_PER_PAGE, userTotal)} of ${userTotal}`
+                }
+              >
+                <SearchInput value={userSearch} onChange={changeUserSearch} placeholder="Search name, email, mobile..." />
+                <div className="flex gap-1.5">
+                  {(['all', 'verified', 'unverified'] as const).map((f) => (
+                    <FilterPill key={f} active={userFilter === f} onClick={() => changeUserFilter(f)}>
+                      {f === 'all' ? 'All' : f.charAt(0).toUpperCase() + f.slice(1)}
+                    </FilterPill>
+                  ))}
+                </div>
+                <RefreshButton onClick={fetchUsers} />
+              </SectionHeader>
+
+              {loadingUsers ? (
+                <LoadingBlock />
+              ) : users.length === 0 ? (
+                <EmptyState icon={<Users className="h-5 w-5" />} title="No users found" subtitle="Try a different search or filter." />
+              ) : (
+                <div className="bg-white border border-slate-200 rounded-xl overflow-hidden">
+                  <div className="overflow-x-auto">
+                    <table className="w-full text-sm">
+                      <thead className="bg-slate-50 border-b border-slate-200">
+                        <tr className="text-left text-xs font-semibold text-slate-500 uppercase tracking-wide">
+                          <th className="px-5 py-3">Name</th>
+                          <th className="px-5 py-3">Contact</th>
+                          <th className="px-5 py-3">Location</th>
+                          <th className="px-5 py-3">Resume</th>
+                          <th className="px-5 py-3">Joined</th>
+                        </tr>
+                      </thead>
+                      <tbody className="divide-y divide-slate-100">
+                        {users.map((u) => (
+                          <tr key={u._id} className="hover:bg-slate-50 transition">
+                            <td className="px-5 py-4">
+                              <div className="flex items-center gap-3">
+                                <div className="w-8 h-8 rounded-full bg-pink-50 text-pink-600 flex items-center justify-center font-semibold text-xs flex-shrink-0">
+                                  {(u.fullName || '?')[0]?.toUpperCase()}
+                                </div>
+                                <div>
+                                  <span className="font-medium text-slate-800">{u.fullName || 'No name'}</span>
+                                  {u.role === 'admin' && (
+                                    <div className="mt-0.5"><Badge tone="purple">Admin</Badge></div>
+                                  )}
+                                </div>
+                              </div>
+                            </td>
+                            <td className="px-5 py-4 text-slate-600">
+                              <div className="flex flex-col gap-0.5 text-xs">
+                                <span className="flex items-center gap-1">
+                                  <Mail className="h-3 w-3 text-slate-400" />
+                                  {u.email || <span className="text-slate-300">Not provided</span>}
+                                </span>
+                                <span className="flex items-center gap-1">
+                                  <Phone className="h-3 w-3 text-slate-400" />
+                                  {u.mobileNumber || <span className="text-slate-300">Not provided</span>}
+                                </span>
+                              </div>
+                            </td>
+                            <td className="px-5 py-4 text-slate-600">
+                              {u.location ? (
+                                <span className="flex items-center gap-1 text-xs">
+                                  <MapPin className="h-3 w-3 text-slate-400" />
+                                  {u.location}
+                                </span>
+                              ) : (
+                                <span className="text-xs text-slate-300">Not provided</span>
+                              )}
+                            </td>
+                            <td className="px-5 py-4">
+                              {u.hasResume
+                                ? <Badge tone="blue">Uploaded</Badge>
+                                : <span className="text-xs text-slate-300">None</span>}
+                            </td>
+                            <td className="px-5 py-4 text-xs text-slate-500 whitespace-nowrap">
+                              {timeAgo(u.createdAt)}
+                            </td>
+                          </tr>
+                        ))}
+                      </tbody>
+                    </table>
+                  </div>
+
+                  {userPages > 1 && (
+                    <div className="flex items-center justify-between gap-4 border-t border-slate-200 px-5 py-3">
+                      <span className="text-xs text-slate-500">
+                        Page {userPage} of {userPages}
+                      </span>
+                      <div className="flex items-center gap-2">
+                        <button
+                          onClick={() => setUserPage((p) => Math.max(1, p - 1))}
+                          disabled={userPage === 1 || loadingUsers}
+                          className="px-3 py-1.5 text-xs font-medium border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
+                        >
+                          ← Previous
+                        </button>
+                        <button
+                          onClick={() => setUserPage((p) => Math.min(userPages, p + 1))}
+                          disabled={userPage >= userPages || loadingUsers}
+                          className="px-3 py-1.5 text-xs font-medium border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-40 disabled:cursor-not-allowed"
+                        >
+                          Next →
+                        </button>
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
+            </div>
+          )}
+
           {/* ── CANDIDATES TAB ───────────────────────────────── */}
           {activeTab === 'candidates' && (
             <div>
               <SectionHeader
-  title="Registered candidates"
-  subtitle={`${visibleCandidates.length} of ${candidates.length} shown · ${candidates.filter(c => c.isIncomplete).length} incomplete profiles`}
+  title="Candidates"
+  subtitle={`${visibleCandidates.length} of ${candidates.length} shown · ${candidates.filter(c => c.isGuest).length} uploaded without login · ${candidates.filter(c => c.isIncomplete).length} incomplete`}
 >
   <SearchInput value={candidateSearch} onChange={setCandidateSearch} placeholder="Search name, email, mobile, skill..." />
-  <div className="flex gap-1.5">
+  <div className="flex gap-1.5 flex-wrap">
     <FilterPill active={candidateCompletenessFilter === 'all'} onClick={() => setCandidateCompletenessFilter('all')}>
       All
+    </FilterPill>
+    <FilterPill active={candidateCompletenessFilter === 'registered'} onClick={() => setCandidateCompletenessFilter('registered')}>
+      Registered
+    </FilterPill>
+    <FilterPill active={candidateCompletenessFilter === 'guest'} onClick={() => setCandidateCompletenessFilter('guest')}>
+      Guest uploads
     </FilterPill>
     <FilterPill active={candidateCompletenessFilter === 'complete'} onClick={() => setCandidateCompletenessFilter('complete')}>
       Complete
@@ -1604,9 +1869,10 @@ const fetchPaymentTotals = async () => {
         <span className="font-medium text-slate-800">
           {candidate.fullName || 'No name provided'}
         </span>
-        {candidate.isIncomplete && (
-          <div className="mt-0.5"><Badge tone="yellow">Incomplete profile</Badge></div>
-        )}
+        <div className="mt-0.5 flex flex-wrap gap-1">
+          {candidate.isGuest && <Badge tone="purple">Guest upload</Badge>}
+          {candidate.isIncomplete && <Badge tone="yellow">Incomplete profile</Badge>}
+        </div>
       </div>
     </div>
   </td>
@@ -1638,12 +1904,18 @@ const fetchPaymentTotals = async () => {
   </td>
   <td className="px-5 py-4">
     <div className="flex items-center gap-3">
-      <button onClick={() => handleViewResume(candidate.id)} className="flex items-center gap-1 text-emerald-600 hover:text-emerald-700 text-xs font-medium">
-        <Eye className="h-3.5 w-3.5" /> View
-      </button>
-      <button onClick={() => downloadResume(candidate.id)} className="flex items-center gap-1 text-indigo-600 hover:text-indigo-700 text-xs font-medium">
-        <Download className="h-3.5 w-3.5" /> Download
-      </button>
+      {candidate.hasResume === false ? (
+        <span className="text-xs text-slate-300">No resume</span>
+      ) : (
+        <>
+          <button onClick={() => handleViewResume(candidate.id)} className="flex items-center gap-1 text-emerald-600 hover:text-emerald-700 text-xs font-medium">
+            <Eye className="h-3.5 w-3.5" /> View
+          </button>
+          <button onClick={() => downloadResume(candidate.id)} className="flex items-center gap-1 text-indigo-600 hover:text-indigo-700 text-xs font-medium">
+            <Download className="h-3.5 w-3.5" /> Download
+          </button>
+        </>
+      )}
       <button onClick={() => setDeleteCandidateId(candidate.id)} className="flex items-center gap-1 text-rose-500 hover:text-rose-600 text-xs font-medium">
         <Trash2 className="h-3.5 w-3.5" /> Delete
       </button>

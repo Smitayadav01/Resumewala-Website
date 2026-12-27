@@ -27,9 +27,74 @@ import Razorpay from "razorpay";
 import ResumeOrder from "../models/ResumeOrder.js";
 import { sendEmail } from "../utils/sendEmail.js";
 import cloudinary from "../config/cloudinary.js";
+import authMiddleware from "../middlewares/authMiddleware.js";
+import roleMiddleware from "../middlewares/roleMiddleware.js";
 import axios from "axios";
 
 const router = express.Router();
+
+/**
+ * Admin-only guard, applied per route below.
+ *
+ * These endpoints were previously wide open: anyone who knew the URL could
+ * list every paying customer with their name, email, mobile and target
+ * role, download their uploaded resume, read their full structured resume
+ * data, and change an order's status. The earlier version of this file
+ * carried a comment saying "protect with admin middleware where this router
+ * is mounted" — but it is mounted with a plain app.use(), so nothing was
+ * protecting it. Attaching the guard to the routes themselves removes any
+ * dependence on how the router gets mounted.
+ */
+const adminOnly = [authMiddleware, roleMiddleware(["admin"])];
+
+/**
+ * Small in-memory rate limiter for the PUBLIC endpoints.
+ *
+ * POST /order is open by necessity — buyers aren't logged in. But each call
+ * uploads to Cloudinary and creates a Razorpay order, so an unthrottled
+ * endpoint is a way to burn your storage quota and fill the database with
+ * junk orders. No dependency needed; the window is small and memory use is
+ * bounded by the cleanup below.
+ *
+ * Note: this is per-process. If you run multiple instances behind a load
+ * balancer, move to a shared store (Redis) or your platform's rate limiting.
+ */
+const rateBuckets = new Map();
+
+function rateLimit({ windowMs, max, message }) {
+  return (req, res, next) => {
+    const key =
+      req.headers["x-forwarded-for"]?.split(",")[0]?.trim() ||
+      req.socket?.remoteAddress ||
+      "unknown";
+
+    const now = Date.now();
+    const bucket = rateBuckets.get(key);
+
+    if (!bucket || now > bucket.resetAt) {
+      rateBuckets.set(key, { count: 1, resetAt: now + windowMs });
+      return next();
+    }
+
+    bucket.count += 1;
+    if (bucket.count > max) {
+      return res.status(429).json({
+        success: false,
+        message: message || "Too many requests. Please try again shortly.",
+      });
+    }
+    next();
+  };
+}
+
+// Drop expired buckets every 10 minutes so the map can't grow without bound.
+const rateCleanup = setInterval(() => {
+  const now = Date.now();
+  for (const [key, bucket] of rateBuckets) {
+    if (now > bucket.resetAt) rateBuckets.delete(key);
+  }
+}, 10 * 60 * 1000);
+rateCleanup.unref?.();
 
 /* ══════════════════════════════════════════════════════════════════
    CONFIG
@@ -438,7 +503,11 @@ async function sendPaidNotifications(order) {
    Creates the record with paymentStatus "pending". NOT counted as revenue.
 ══════════════════════════════════════════════════════════════════ */
 
-router.post("/order", upload.single("resume"), async (req, res) => {
+router.post(
+  "/order",
+  rateLimit({ windowMs: 10 * 60 * 1000, max: 8, message: "Too many orders started. Please wait a few minutes." }),
+  upload.single("resume"),
+  async (req, res) => {
   try {
     const { name, email, mobile, experience, targetRole, package: pkg, message } = req.body;
 
@@ -535,7 +604,10 @@ router.post("/order", upload.single("resume"), async (req, res) => {
    POST /api/resume/order/verify — called by Razorpay Checkout handler
 ══════════════════════════════════════════════════════════════════ */
 
-router.post("/order/verify", async (req, res) => {
+router.post(
+  "/order/verify",
+  rateLimit({ windowMs: 10 * 60 * 1000, max: 30 }),
+  async (req, res) => {
   try {
     const { orderId, razorpay_order_id, razorpay_payment_id, razorpay_signature } = req.body;
 
@@ -693,7 +765,10 @@ router.post("/order/webhook", async (req, res) => {
    genuinely paid. No token → no page.
 ══════════════════════════════════════════════════════════════════ */
 
-router.get("/order/receipt", async (req, res) => {
+router.get(
+  "/order/receipt",
+  rateLimit({ windowMs: 10 * 60 * 1000, max: 60 }),
+  async (req, res) => {
   try {
     const orderId = verifyReceiptToken(req.query.token);
     if (!orderId) {
@@ -740,7 +815,7 @@ router.get("/order/receipt", async (req, res) => {
    GET /api/resume/stats — PAID ONLY totals for the admin dashboard
 ══════════════════════════════════════════════════════════════════ */
 
-router.get("/stats", async (req, res) => {
+router.get("/stats", ...adminOnly, async (req, res) => {
   try {
     const stats = await ResumeOrder.getPaidStats();
     res.json({ success: true, ...stats });
@@ -755,7 +830,7 @@ router.get("/stats", async (req, res) => {
    ?paymentStatus=paid  → only real, verified payments
 ══════════════════════════════════════════════════════════════════ */
 
-router.get("/orders", async (req, res) => {
+router.get("/orders", ...adminOnly, async (req, res) => {
   try {
     const { status, paymentStatus, search, page = 1, limit = 20 } = req.query;
 
@@ -787,7 +862,7 @@ router.get("/orders", async (req, res) => {
    paymentStatus is deliberately NOT settable to "paid" by hand.
 ══════════════════════════════════════════════════════════════════ */
 
-router.patch("/orders/:id", async (req, res) => {
+router.patch("/orders/:id", ...adminOnly, async (req, res) => {
   try {
     const { status, adminNotes, paymentStatus } = req.body;
     const update = {};
@@ -839,7 +914,7 @@ router.patch("/orders/:id", async (req, res) => {
    through our backend using signed Cloudinary access.
 ══════════════════════════════════════════════════════════════════ */
 
-router.get("/orders/:id/view-resume", async (req, res) => {
+router.get("/orders/:id/view-resume", ...adminOnly, async (req, res) => {
   try {
     const order = await ResumeOrder.findById(req.params.id);
     if (!order || (!order.resumePublicId && !order.resumeUrl)) {
@@ -882,7 +957,7 @@ router.get("/orders/:id/view-resume", async (req, res) => {
    GET /api/resume/orders/:id/resume-data — full structured submission
 ══════════════════════════════════════════════════════════════════ */
 
-router.get("/orders/:id/resume-data", async (req, res) => {
+router.get("/orders/:id/resume-data", ...adminOnly, async (req, res) => {
   try {
     const order = await ResumeOrder.findById(req.params.id);
     if (!order) return res.status(404).json({ message: "Order not found." });

@@ -12,6 +12,7 @@ import {
   adminNotificationTemplate
 } from "../utils/emailTemplates.js";
 import { sendCapiEvent } from "../utils/metaCapi.js";
+import { linkGuestProfilesToUser } from "../utils/guestProfile.js";
 
 
 const generateOTP = () => {
@@ -97,6 +98,18 @@ const issueAuthTokens = async (res, user) => {
   await user.save({ validateBeforeSave: false });
 
   setRefreshCookie(res, refreshToken);
+
+  /**
+   * Claim any resume this person uploaded before they had an account.
+   *
+   * This sits here rather than in Login/Register/GoogleLogin separately
+   * because all of them end up calling issueAuthTokens — so a new sign-in
+   * route can't be added and forget to wire this up.
+   *
+   * Costs one indexed query that normally matches nothing, and it never
+   * throws, so it cannot block someone from signing in.
+   */
+  await linkGuestProfilesToUser(user);
 
   return accessToken;
 };
@@ -643,5 +656,3 @@ export const ResendOTP = async (req, res) => {
     });
   }
 };
-
-
