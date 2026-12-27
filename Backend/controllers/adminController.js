@@ -117,6 +117,7 @@ import Profile from "../models/Profile.js";
 import User from "../models/User.js";
 import mongoose from "mongoose";
 import axios from "axios";
+import cloudinary from "../config/cloudinary.js";
 
 /* =========================
    GET USER STATS
@@ -426,20 +427,63 @@ const downloadResume = async (req, res) => {
       return res.status(404).json({ message: "Resume not found" });
     }
 
-    let { url, fileName } = profile.resume;
+    const { url, publicId, fileName } = profile.resume;
 
-    // 🔥 IMPORTANT FIX (prevents 401 error)
-    // Always force raw type for PDFs
-    if (url.includes("/image/upload/")) {
-      url = url.replace("/image/upload/", "/raw/upload/");
+    /**
+     * Cloudinary raw assets are unreliable to fetch by their stored
+     * secure_url alone — depending on account delivery settings and how the
+     * public_id was formed (ours strips the extension), a plain GET can come
+     * back 404 or 401. This is the same problem resumeOrderRoute.js solved
+     * with a signed URL.
+     *
+     * So: try the candidates in order of reliability and use the first that
+     * actually responds, instead of trusting one URL shape.
+     */
+    const candidates = [];
+
+    if (publicId) {
+      // Signed, generated with our own credentials — bypasses public
+      // delivery restrictions entirely. Most reliable.
+      candidates.push(
+        cloudinary.url(publicId, {
+          resource_type: "raw",
+          type: "upload",
+          sign_url: true,
+          secure: true,
+        })
+      );
     }
 
-    console.log("📥 Downloading from:", url);
+    if (url) {
+      candidates.push(url);
+      // Raw public_ids normally carry their extension; ours drops it, so an
+      // asset stored WITH the extension needs it added back.
+      if (!/\.[a-z0-9]{2,5}$/i.test(url)) candidates.push(`${url}.pdf`);
+      // Older uploads landed under /image/upload/ instead of /raw/upload/.
+      if (url.includes("/image/upload/")) {
+        candidates.push(url.replace("/image/upload/", "/raw/upload/"));
+      } else if (url.includes("/raw/upload/")) {
+        candidates.push(url.replace("/raw/upload/", "/image/upload/"));
+      }
+    }
 
-    // 🔹 Fetch file from Cloudinary
-    const response = await axios.get(url, {
-      responseType: "arraybuffer",
-    });
+    let response = null;
+    let lastError = null;
+
+    for (const candidate of candidates) {
+      try {
+        response = await axios.get(candidate, { responseType: "arraybuffer" });
+        console.log("📥 Resume fetched from:", candidate);
+        break;
+      } catch (err) {
+        lastError = err;
+        console.warn(
+          `   ↳ ${err.response?.status || err.code} for ${candidate}`
+        );
+      }
+    }
+
+    if (!response) throw lastError || new Error("No Cloudinary URL responded");
 
     // 🔹 Safe filename
     const safeFileName = encodeURIComponent(fileName || "resume.pdf");
